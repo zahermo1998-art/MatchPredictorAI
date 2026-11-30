@@ -10,7 +10,7 @@ import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
     // بعد نشر الخدمة على Render استبدل هذا العنوان بعنوانك الحقيقي.
-    private val BASE_URL = "https://YOUR-RENDER-SERVICE.onrender.com/"
+    private val BASE_URL = "https://matchpredictorai.onrender.com/"
     private lateinit var content: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -1,33 +1,12 @@
-# Match Predictor AI — مشروع أولي
+# Match Predictor AI
 
-هذا مشروع مصدر أولي لتطبيق أندرويد عربي مع خدمة خلفية Node.js.
+- Android app source is in `app/`.
+- Backend source is in `backend/`.
+- Root `server.js` and `package.json` are retained for the current Render service deployment (Root Directory left blank).
+- Android app is configured to call `https://matchpredictorai.onrender.com/`.
 
-## ما الذي يفعله؟
-- يجلب مباريات اليوم من API-Football عبر الخدمة الخلفية.
-- يطلب توقعات API-Football المتاحة لكل مباراة.
-- يعرض المباريات والتوقعات في واجهة أندرويد بسيطة.
-- يمكن تشغيل تحديث مجدول يومياً عند الساعة 08:00 بتوقيت عمّان.
+## Build APK
+GitHub Actions workflow: Actions -> Build Android APK -> Run workflow. Download `MatchPredictorAI-debug-apk` from the completed run's Artifacts.
 
-## تنبيه مهم
-هذه نسخة أولية وليست تطبيق APK جاهزاً. لا يوجد ضمان لصحة التوقعات أو الربح. توفر بيانات التوقعات والإصابات يعتمد على خطة API-Football وتغطية المسابقة. لا يوجد اتصال بحساب مراهنات ولا تنفيذ رهانات.
-
-## تشغيل الخدمة الخلفية
-1. استخدم Node.js 20 أو أحدث.
-2. داخل مجلد `backend` نفّذ `npm install`.
-3. عيّن متغير البيئة `API_FOOTBALL_KEY` بمفتاحك من لوحة API-Football.
-4. عيّن `PORT` إذا لزم (Render يحدد المنفذ تلقائياً).
-5. نفّذ `npm start`.
-
-المسارات:
-- `GET /health`
-- `GET /api/daily`
-- `POST /api/refresh`
-
-## النشر على Render
-أنشئ Web Service من مستودع GitHub، واجعل Root Directory = `backend`، Build Command = `npm install`، Start Command = `npm start`، وأضف متغير البيئة `API_FOOTBALL_KEY` في إعدادات الخدمة. لا تضع المفتاح في ملفات GitHub ولا ترسله في المحادثة.
-
-## بناء تطبيق Android
-افتح مجلد المشروع في Android Studio مع تثبيت Android SDK وJDK المناسبين، ثم ابنِ APK من قائمة Build. قبل تثبيت التطبيق على هاتف حقيقي، غيّر `BASE_URL` في `MainActivity.kt` إلى عنوان خدمة Render المنشور مع `/` في النهاية.
-
-## التحديث اليومي
-تقوم الخدمة بتحديث ذاكرة النتائج عند بدء التشغيل ثم يومياً الساعة 08:00 بتوقيت `Asia/Amman`. يجب أن تبقى خدمة Render عاملة؛ خطط الاستضافة المجانية قد تتوقف أو تدخل وضع السكون، لذلك لا يُضمن توقيت التحديث على كل الخطط.
+## Render
+Keep Root Directory blank. Build Command: `npm install`. Start Command: `npm start`. Keep `API_FOOTBALL_KEY` in Render Environment Variables only.
