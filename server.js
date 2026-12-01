@@ -24,6 +24,9 @@ let dailyCache = {
   warning: null
 };
 
+const teamStatsCache = new Map();
+
+// جلب مباريات اليوم
 async function refreshDaily() {
   if (!API_KEY) {
     throw new Error('FOOTBALL_DATA_TOKEN is not configured');
@@ -44,35 +47,34 @@ async function refreshDaily() {
 
   const matches = response.data.matches || [];
 
-  
-const fixtures = matches.map(match => ({
-  fixture: {
-    id: match.id,
-    date: match.utcDate,
-    status: {
-      long: match.status
-    }
-  },
-  league: {
-    id: match.competition?.id,
-    name: match.competition?.name || 'غير محدد'
-  },
-  teams: {
-    home: {
-      id: match.homeTeam?.id,
-      name: match.homeTeam?.name || 'غير محدد'
+  const fixtures = matches.map(match => ({
+    fixture: {
+      id: match.id,
+      date: match.utcDate,
+      status: {
+        long: match.status
+      }
     },
-    away: {
-      id: match.awayTeam?.id,
-      name: match.awayTeam?.name || 'غير محدد'
-    }
-  },
-  goals: {
-    home: match.score?.fullTime?.home,
-    away: match.score?.fullTime?.away
-  },
-  prediction: null
-}));
+    league: {
+      id: match.competition?.id,
+      name: match.competition?.name || 'غير محدد'
+    },
+    teams: {
+      home: {
+        id: match.homeTeam?.id,
+        name: match.homeTeam?.name || 'غير محدد'
+      },
+      away: {
+        id: match.awayTeam?.id,
+        name: match.awayTeam?.name || 'غير محدد'
+      }
+    },
+    goals: {
+      home: match.score?.fullTime?.home,
+      away: match.score?.fullTime?.away
+    },
+    prediction: null
+  }));
 
   dailyCache = {
     updatedAt: new Date().toISOString(),
@@ -85,19 +87,24 @@ const fixtures = matches.map(match => ({
   return dailyCache;
 }
 
-const teamStatsCache = new Map();
-
+// جلب آخر مباريات الفريق مع تخزين مؤقت
 async function getTeamStats(teamId) {
-  if (!teamId) return null;
+  if (!teamId) {
+    throw new Error('معرّف الفريق غير متوفر');
+  }
 
   const cached = teamStatsCache.get(teamId);
 
-  if (cached && Date.now() - cached.time < 6 * 60 * 60 * 1000) {
+  if (
+    cached &&
+    Date.now() - cached.time < 6 * 60 * 60 * 1000
+  ) {
     return cached.data;
   }
 
   const dateTo = new Date();
   const dateFrom = new Date();
+
   dateFrom.setDate(dateFrom.getDate() - 365);
 
   const formatDate = date =>
@@ -126,9 +133,7 @@ async function getTeamStats(teamId) {
     )
     .slice(0, 10);
 
-  const data = {
-    matches
-  };
+  const data = { matches };
 
   teamStatsCache.set(teamId, {
     time: Date.now(),
@@ -137,8 +142,12 @@ async function getTeamStats(teamId) {
 
   return data;
 }
+
+// حساب أداء الفريق
 function calculateTeamPerformance(matches, teamId) {
-  if (!matches || matches.length === 0) return null;
+  if (!matches || matches.length === 0) {
+    return null;
+  }
 
   let wins = 0;
   let draws = 0;
@@ -157,7 +166,9 @@ function calculateTeamPerformance(matches, teamId) {
       ? match.score.fullTime.away
       : match.score.fullTime.home;
 
-    if (scored == null || conceded == null) continue;
+    if (scored == null || conceded == null) {
+      continue;
+    }
 
     goalsFor += scored;
     goalsAgainst += conceded;
@@ -183,6 +194,142 @@ function calculateTeamPerformance(matches, teamId) {
     points: wins * 3 + draws
   };
 }
+
+// احتمال بواسون
+function poissonProbability(lambda, goals) {
+  let factorial = 1;
+
+  for (let i = 2; i <= goals; i++) {
+    factorial *= i;
+  }
+
+  return (
+    Math.exp(-lambda) *
+    Math.pow(lambda, goals) /
+    factorial
+  );
+}
+
+// تصنيف المخاطرة
+function classifyRisk(probability) {
+  if (probability >= 0.75) return 'منخفضة نسبياً';
+  if (probability >= 0.60) return 'متوسطة';
+  return 'مرتفعة';
+}
+
+// حساب أسواق المراهنات
+function calculateBetMarkets(homeStats, awayStats) {
+  if (!homeStats || !awayStats) {
+    throw new Error('بيانات الفرق غير كافية للتحليل');
+  }
+
+  const homeLambda = Math.max(
+    0.2,
+    (homeStats.averageScored +
+      awayStats.averageConceded) / 2
+  );
+
+  const awayLambda = Math.max(
+    0.2,
+    (awayStats.averageScored +
+      homeStats.averageConceded) / 2
+  );
+
+  const maxGoals = 10;
+
+  let homeWin = 0;
+  let draw = 0;
+  let awayWin = 0;
+  let over05 = 0;
+  let over15 = 0;
+  let over25 = 0;
+  let over35 = 0;
+  let btts = 0;
+  let homeScores = 0;
+  let awayScores = 0;
+
+  for (let h = 0; h <= maxGoals; h++) {
+    for (let a = 0; a <= maxGoals; a++) {
+      const probability =
+        poissonProbability(homeLambda, h) *
+        poissonProbability(awayLambda, a);
+
+      if (h > a) homeWin += probability;
+      else if (h === a) draw += probability;
+      else awayWin += probability;
+
+      if (h + a >= 1) over05 += probability;
+      if (h + a >= 2) over15 += probability;
+      if (h + a >= 3) over25 += probability;
+      if (h + a >= 4) over35 += probability;
+
+      if (h > 0 && a > 0) btts += probability;
+      if (h > 0) homeScores += probability;
+      if (a > 0) awayScores += probability;
+    }
+  }
+
+  const pct = value =>
+    Number((value * 100).toFixed(1));
+
+  const markets = {
+    result: {
+      homeWin: pct(homeWin),
+      draw: pct(draw),
+      awayWin: pct(awayWin)
+    },
+
+    doubleChance: {
+      homeOrDraw: pct(homeWin + draw),
+      awayOrDraw: pct(awayWin + draw),
+      eitherTeam: pct(homeWin + awayWin)
+    },
+
+    totals: {
+      over05: pct(over05),
+      under05: pct(1 - over05),
+      over15: pct(over15),
+      under15: pct(1 - over15),
+      over25: pct(over25),
+      under25: pct(1 - over25),
+      over35: pct(over35),
+      under35: pct(1 - over35)
+    },
+
+    bothTeamsToScore: {
+      yes: pct(btts),
+      no: pct(1 - btts)
+    },
+
+    teamToScore: {
+      home: pct(homeScores),
+      away: pct(awayScores)
+    }
+  };
+
+  return {
+    expectedGoals: {
+      home: Number(homeLambda.toFixed(2)),
+      away: Number(awayLambda.toFixed(2)),
+      total: Number((homeLambda + awayLambda).toFixed(2))
+    },
+
+    markets,
+
+    risk: {
+      homeWin: classifyRisk(homeWin),
+      draw: classifyRisk(draw),
+      awayWin: classifyRisk(awayWin),
+      over25: classifyRisk(over25),
+      under25: classifyRisk(1 - over25),
+      bothTeamsScore: classifyRisk(btts)
+    },
+
+    note: 'المخاطرة تصنيف إرشادي مبني على الاحتمال المحسوب وليست ضماناً للربح'
+  };
+}
+
+// فحص الخدمة
 app.get('/health', (_req, res) => {
   res.json({
     ok: true,
@@ -190,6 +337,7 @@ app.get('/health', (_req, res) => {
   });
 });
 
+// مباريات اليوم
 app.get('/api/daily', async (_req, res) => {
   try {
     if (!dailyCache.updatedAt) {
@@ -206,12 +354,19 @@ app.get('/api/daily', async (_req, res) => {
   }
 });
 
+// تحليل مباراة
 app.get('/api/analyze/:matchId', async (req, res) => {
   try {
     const matchId = Number(req.params.matchId);
 
     if (!Number.isInteger(matchId) || matchId <= 0) {
-      return res.status(400).json({ error: 'رقم المباراة غير صحيح' });
+      return res.status(400).json({
+        error: 'رقم المباراة غير صحيح'
+      });
+    }
+
+    if (!dailyCache.updatedAt) {
+      await refreshDaily();
     }
 
     const dailyMatch = dailyCache.fixtures.find(
@@ -226,6 +381,12 @@ app.get('/api/analyze/:matchId', async (req, res) => {
 
     const homeId = dailyMatch.teams.home.id;
     const awayId = dailyMatch.teams.away.id;
+
+    if (!homeId || !awayId) {
+      return res.status(400).json({
+        error: 'معرّفات الفريقين غير متوفرة'
+      });
+    }
 
     const [homeData, awayData] = await Promise.all([
       getTeamStats(homeId),
@@ -242,24 +403,57 @@ app.get('/api/analyze/:matchId', async (req, res) => {
       awayId
     );
 
+    if (!homeStats || !awayStats) {
+      return res.status(422).json({
+        error: 'لا توجد مباريات سابقة كافية لتحليل الفريقين'
+      });
+    }
+
+    const analysis = calculateBetMarkets(
+      homeStats,
+      awayStats
+    );
+
     res.json({
       matchId,
+
+      match: {
+        home: dailyMatch.teams.home.name,
+        away: dailyMatch.teams.away.name,
+        league: dailyMatch.league.name,
+        date: dailyMatch.fixture.date
+      },
+
       home: {
         name: dailyMatch.teams.home.name,
         stats: homeStats
       },
+
       away: {
         name: dailyMatch.teams.away.name,
         stats: awayStats
       },
-      note: 'تحليل إحصائي أولي وليس ضماناً لنتيجة المباراة'
+
+      analysis,
+
+      confidence: {
+        status: 'غير معايرة',
+        explanation: 'لا يمكن إعطاء نسبة ثقة علمية قبل اختبار النموذج على نتائج تاريخية'
+      },
+
+      note: 'الاحتمالات تقديرات إحصائية أولية وليست ضماناً لنتائج المباريات أو الأرباح'
     });
+
   } catch (error) {
+    console.error('Analysis error:', error.message);
+
     res.status(503).json({
       error: error.response?.data?.message || error.message
     });
   }
 });
+
+// تحديث يدوي للمباريات
 app.post('/api/refresh', async (_req, res) => {
   try {
     res.json(await refreshDaily());
@@ -270,6 +464,7 @@ app.post('/api/refresh', async (_req, res) => {
   }
 });
 
+// تحديث يومي الساعة 8 صباحاً بتوقيت الأردن
 cron.schedule(
   '0 8 * * *',
   () => refreshDaily().catch(err =>
@@ -278,6 +473,7 @@ cron.schedule(
   { timezone: 'Asia/Amman' }
 );
 
+// تشغيل الخادم
 app.listen(PORT, () => {
   console.log(`Match Predictor listening on ${PORT}`);
 
