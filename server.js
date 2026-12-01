@@ -135,6 +135,52 @@ async function getTeamStats(teamId) {
 
   return data;
 }
+function calculateTeamPerformance(matches, teamId) {
+  if (!matches || matches.length === 0) return null;
+
+  let wins = 0;
+  let draws = 0;
+  let losses = 0;
+  let goalsFor = 0;
+  let goalsAgainst = 0;
+
+  for (const match of matches) {
+    const isHome = match.homeTeam.id === teamId;
+
+    const scored = isHome
+      ? match.score.fullTime.home
+      : match.score.fullTime.away;
+
+    const conceded = isHome
+      ? match.score.fullTime.away
+      : match.score.fullTime.home;
+
+    if (scored == null || conceded == null) continue;
+
+    goalsFor += scored;
+    goalsAgainst += conceded;
+
+    if (scored > conceded) wins++;
+    else if (scored === conceded) draws++;
+    else losses++;
+  }
+
+  const total = wins + draws + losses;
+
+  if (!total) return null;
+
+  return {
+    matches: total,
+    wins,
+    draws,
+    losses,
+    goalsFor,
+    goalsAgainst,
+    averageScored: Number((goalsFor / total).toFixed(2)),
+    averageConceded: Number((goalsAgainst / total).toFixed(2)),
+    points: wins * 3 + draws
+  };
+}
 app.get('/health', (_req, res) => {
   res.json({
     ok: true,
