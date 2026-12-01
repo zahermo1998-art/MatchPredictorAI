@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b1220">
+<title>MatchPredictorAI | محلل المباريات</title>
+<style>
+:root{--bg:#0b1220;--panel:#121d30;--panel2:#17243a;--line:#263650;--text:#edf3fb;--muted:#9aabc2;--gold:#e4bd69;--green:#55c69a;--red:#ef8888}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% -20%,#203454 0,transparent 55%),var(--bg);color:var(--text);font-family:Tahoma,Arial,sans-serif;min-height:100vh}
+.wrap{max-width:1100px;margin:auto;padding:24px 16px 50px}
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:20px}
+.brand{display:flex;align-items:center;gap:12px}.logo{width:46px;height:46px;border-radius:14px;background:linear-gradient(135deg,#e9c978,#98723b);display:grid;place-items:center;color:#101827;font-weight:900;font-size:20px}
+h1{font-size:22px;margin:0 0 5px}.sub{color:var(--muted);font-size:13px}
+button{border:0;border-radius:11px;padding:12px 18px;background:var(--gold);color:#172033;font-weight:bold;cursor:pointer;font-size:14px}button:disabled{opacity:.6;cursor:wait}
+.meta{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:22px 0}.pill{border:1px solid var(--line);background:#101a2b;color:var(--muted);padding:8px 12px;border-radius:99px;font-size:12px}
+h2{font-size:18px;margin:26px 0 14px}.status{color:var(--muted);font-size:14px;padding:18px 4px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:14px}
+.card{background:linear-gradient(160deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:17px;padding:17px;min-width:0}
+.league{color:var(--gold);font-size:12px;margin-bottom:13px}.teams{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;text-align:center;font-weight:bold;min-height:54px}.team{overflow-wrap:anywhere}.vs{color:var(--muted);font-size:12px}.time{color:var(--muted);font-size:12px;text-align:center;margin:12px 0}
+.tip{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}.tip-title{color:var(--gold);font-size:12px;margin-bottom:6px}.tip p{margin:0;font-size:14px;line-height:1.7}.foot{margin-top:30px;color:var(--muted);font-size:11px;line-height:1.8;text-align:center}
+.empty{background:var(--panel);border:1px dashed var(--line);border-radius:15px;padding:25px;color:var(--muted);text-align:center;line-height:1.8}
+@media(max-width:560px){.wrap{padding:17px 12px 35px}h1{font-size:19px}button{width:100%}header{align-items:stretch}.brand{align-items:flex-start}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+ <div class="brand"><div class="logo">M</div><div><h1>MatchPredictorAI</h1><div class="sub">منصة متابعة وتحليل مباريات كرة القدم</div></div></div>
+ <button id="refresh">تحديث مباريات اليوم</button>
+</header>
+<div class="meta"><span class="pill" id="today"></span><span class="pill">التوقيت: عمّان</span><span class="pill" id="updated">لم يتم التحديث بعد</span></div>
+<h2>مباريات اليوم</h2>
+<div id="status" class="status">جاري الاتصال بمصدر المباريات...</div>
+<div id="matches" class="grid"></div>
+<div class="foot">الترشيحات معلومات تحليلية وليست ضماناً للنتائج أو الأرباح. كرة القدم تنطوي على عدم يقين، واتخذ قراراتك بمسؤولية.</div>
+</div>
+<script>
+const API_URL = "https://matchpredictorai.onrender.com/api/daily";
+const $ = id => document.getElementById(id);
+const today = new Intl.DateTimeFormat('ar-JO',{dateStyle:'full',timeZone:'Asia/Amman'}).format(new Date());
+$('today').textContent = today;
+
+function asArray(data){
+  if(Array.isArray(data)) return data;
+  for(const key of ['matches','response','fixtures','data','results']) if(Array.isArray(data?.[key])) return data[key];
+  return [];
+}
+function val(obj, paths, fallback='غير محدد'){
+  for(const path of paths){
+    let v=obj;
+    for(const part of path.split('.')) v=v?.[part];
+    if(v!==undefined && v!==null && v!=='') return String(v);
+  }
+  return fallback;
+}
+function render(data){
+  const list=asArray(data);
+  $('matches').innerHTML='';
+  if(!list.length){
+    $('status').textContent='';
+    $('matches').innerHTML='<div class="empty">تم الاتصال بالخدمة، لكن لم تصل قائمة مباريات بصيغة معروفة.<br>يمكن مراجعة استجابة واجهة البيانات لضبط عرض الحقول.</div>';
+    return;
+  }
+  $('status').textContent=`تم العثور على ${list.length} مباراة`;
+  for(const m of list){
+    const home=val(m,['homeTeam.name','home.name','teams.home.name','home_team','homeTeam','home']);
+    const away=val(m,['awayTeam.name','away.name','teams.away.name','away_team','awayTeam','away']);
+    const league=val(m,['league.name','competition.name','league','tournament'],'مباراة كرة قدم');
+    const time=val(m,['fixture.date','date','time','kickoff'],'موعد المباراة غير متاح');
+    const status=val(m,['fixture.status.long','status.long','status'],'لم تبدأ / غير محدد');
+    const prediction=val(m,['prediction.recommendation','prediction','tip','analysis.recommendation'],'لا يتوفر ترشيح موثوق لهذه المباراة حالياً');
+    const card=document.createElement('article');card.className='card';
+    card.innerHTML=`<div class="league"></div><div class="teams"><div class="team home"></div><div class="vs">VS</div><div class="team away"></div></div><div class="time"></div><div class="tip"><div class="tip-title">الترشيح / الملاحظة</div><p></p></div>`;
+    card.querySelector('.league').textContent=league;
+    card.querySelector('.home').textContent=home;
+    card.querySelector('.away').textContent=away;
+    card.querySelector('.time').textContent=`${time} · ${status}`;
+    card.querySelector('.tip p').textContent=prediction;
+    $('matches').appendChild(card);
+  }
+}
+async function load(){
+  $('refresh').disabled=true;$('status').textContent='جاري تحميل المباريات...';$('matches').innerHTML='';
+  try{
+    const response=await fetch(API_URL,{cache:'no-store'});
+    if(!response.ok) throw new Error(`الخدمة أعادت رمز ${response.status}`);
+    const data=await response.json();render(data);
+    $('updated').textContent='آخر تحديث: '+new Intl.DateTimeFormat('ar-JO',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Amman'}).format(new Date());
+  }catch(e){
+    $('status').textContent='تعذر تحميل المباريات: '+e.message;
+    $('matches').innerHTML='<div class="empty">قد تكون خدمة البيانات متوقفة مؤقتاً أو تحتاج إلى السماح باتصال الموقع بها. حاول التحديث بعد قليل.</div>';
+  }finally{$('refresh').disabled=false}
+}
+$('refresh').addEventListener('click',load);
+load();
+setInterval(load,5*60*1000);
+</script>
+</body>
+</html>
