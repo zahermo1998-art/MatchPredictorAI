@@ -1,4 +1,3 @@
-
 const express = require('express');
 const cors = require('cors');
 const axios = require('axios');
@@ -7,20 +6,6 @@ const path = require('path');
 
 const app = express();
 
-// ==========================================
-// إعدادات الموقع
-// ==========================================
-
-const PORT = process.env.PORT || 3000;
-const API_KEY = process.env.FOOTBALL_DATA_TOKEN;
-const API_BASE = 'https://api.football-data.org/v4';
-
-const TIME_ZONE = 'Asia/Amman';
-
-const DAILY_CACHE_TTL = 5 * 60 * 1000;
-const TEAM_CACHE_TTL = 6 * 60 * 60 * 1000;
-const COMPETITIONS_CACHE_TTL = 6 * 60 * 60 * 1000;
-
 app.use(cors());
 app.use(express.json());
 
@@ -28,257 +13,322 @@ app.use(express.static(
   path.join(__dirname, 'MatchPredictorAI-Website', 'public')
 ));
 
-// ==========================================
-// التخزين المؤقت
-// ==========================================
+const PORT = process.env.PORT || 3000;
+const API_KEY = process.env.FOOTBALL_DATA_TOKEN;
+const API_BASE = 'https://api.football-data.org/v4';
+
+const TIME_ZONE = 'Asia/Amman';
+const DAILY_REFRESH_MINUTES = 15;
+const TEAM_CACHE_HOURS = 6;
+
+// المسابقات الاحتياطية في حال تعذر جلب القائمة من المصدر
+const FALLBACK_COMPETITIONS = [
+  { id: 2013, name: 'الدوري البرازيلي', code: 'BSA' },
+  { id: 2016, name: 'دوري البطولة الإنجليزية', code: 'ELC' },
+  { id: 2021, name: 'الدوري الإنجليزي الممتاز', code: 'PL' },
+  { id: 2001, name: 'دوري أبطال أوروبا', code: 'CL' },
+  { id: 2018, name: 'بطولة أمم أوروبا', code: 'EC' },
+  { id: 2015, name: 'الدوري الفرنسي', code: 'FL1' },
+  { id: 2002, name: 'الدوري الألماني', code: 'BL1' },
+  { id: 2019, name: 'الدوري الإيطالي', code: 'SA' },
+  { id: 2003, name: 'الدوري الهولندي', code: 'DED' },
+  { id: 2017, name: 'الدوري البرتغالي', code: 'PPL' },
+  { id: 2152, name: 'كوبا ليبرتادوريس', code: 'CLI' },
+  { id: 2014, name: 'الدوري الإسباني', code: 'PD' },
+  { id: 2000, name: 'كأس العالم', code: 'WC' }
+];
 
 let dailyCache = {
-  date: null,
   updatedAt: null,
   fixtures: [],
+  warning: null,
   source: 'football-data.org',
   sourceCount: 0,
-  resultSet: null,
-  filters: null,
-  warning: null
+  competitionsChecked: 0,
+  availableCompetitions: []
 };
 
 let competitionsCache = {
   updatedAt: null,
-  competitions: []
+  list: []
 };
 
+let refreshPromise = null;
+
 const teamStatsCache = new Map();
-const analysisInProgress = new Map();
 
-let dailyRefreshPromise = null;
-let competitionsRefreshPromise = null;
 
-// ==========================================
+// ==================================================
 // أدوات مساعدة
-// ==========================================
+// ==================================================
 
-// الحصول على تاريخ الأردن بصيغة YYYY-MM-DD
 function getAmmanDate() {
-  const parts = new Intl.DateTimeFormat('en-GB', {
+  return new Intl.DateTimeFormat('en-CA', {
     timeZone: TIME_ZONE,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit'
-  }).formatToParts(new Date());
-
-  const values = {};
-
-  for (const part of parts) {
-    values[part.type] = part.value;
-  }
-
-  return `${values.year}-${values.month}-${values.day}`;
+  }).format(new Date());
 }
 
-// تحويل أخطاء API إلى رسائل واضحة
+function getNextDate(dateString) {
+  const date = new Date(`${dateString}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
+}
+
 function getApiError(error) {
-  const status = error.response?.status;
-  const apiMessage = error.response?.data?.message;
-
-  if (status === 401 || status === 403) {
-    return 'مفتاح API غير صالح أو لا يملك صلاحية الوصول لهذه البيانات';
-  }
-
-  if (status === 429) {
-    return 'تم تجاوز الحد المسموح لطلبات API. حاول بعد قليل';
-  }
-
-  if (status === 404) {
-    return 'البيانات المطلوبة غير موجودة لدى المصدر';
-  }
-
-  if (status >= 500) {
-    return 'مصدر بيانات المباريات يواجه مشكلة مؤقتة';
-  }
-
-  return apiMessage || error.message || 'حدث خطأ غير معروف';
+  return (
+    error.response?.data?.message ||
+    error.response?.data?.error ||
+    error.message ||
+    'حدث خطأ غير معروف'
+  );
 }
 
-// طلب موحد من مصدر البيانات
-async function apiGet(endpoint, params = {}) {
+function requireApiKey() {
   if (!API_KEY) {
-    throw new Error('FOOTBALL_DATA_TOKEN غير موجود في إعدادات Render');
+    throw new Error(
+      'FOOTBALL_DATA_TOKEN غير موجود في إعدادات Render'
+    );
   }
+}
 
-  return axios.get(`${API_BASE}${endpoint}`, {
-    params,
+function apiConfig() {
+  return {
     headers: {
       'X-Auth-Token': API_KEY
     },
-    timeout: 20000
-  });
+    timeout: 25000
+  };
 }
 
-// ==========================================
-// جلب مباريات اليوم
-// ==========================================
 
-async function refreshDaily(force = false) {
-  const today = getAmmanDate();
+// ==================================================
+// جلب المسابقات المتاحة
+// ==================================================
 
-  // منع تكرار طلب التحديث في نفس اللحظة
-  if (dailyRefreshPromise) {
-    return dailyRefreshPromise;
-  }
+async function getAvailableCompetitions(force = false) {
+  requireApiKey();
 
-  // استخدام التخزين المؤقت إذا كانت البيانات حديثة
+  const cacheAge = competitionsCache.updatedAt
+    ? Date.now() - new Date(competitionsCache.updatedAt).getTime()
+    : Infinity;
+
+  // الاحتفاظ بالقائمة لمدة 24 ساعة
   if (
     !force &&
-    dailyCache.date === today &&
-    dailyCache.updatedAt &&
-    Date.now() - new Date(dailyCache.updatedAt).getTime() < DAILY_CACHE_TTL
+    competitionsCache.list.length > 0 &&
+    cacheAge < 24 * 60 * 60 * 1000
   ) {
-    return dailyCache;
+    return competitionsCache.list;
   }
 
-  dailyRefreshPromise = (async () => {
-    try {
-      const response = await apiGet('/matches', {
-        date: today
-      });
+  try {
+    const response = await axios.get(
+      `${API_BASE}/competitions`,
+      apiConfig()
+    );
 
-      const matches = response.data.matches || [];
-
-      const fixtures = matches.map(match => ({
-        fixture: {
-          id: match.id,
-          date: match.utcDate,
-          status: {
-            long: match.status,
-            short: match.status
-          },
-          matchday: match.matchday,
-          stage: match.stage
-        },
-
-        league: {
-          id: match.competition?.id,
-          name: match.competition?.name || 'غير محدد',
-          code: match.competition?.code || null,
-          emblem: match.competition?.emblem || null
-        },
-
-        teams: {
-          home: {
-            id: match.homeTeam?.id,
-            name: match.homeTeam?.name || 'غير محدد',
-            shortName: match.homeTeam?.shortName || null,
-            crest: match.homeTeam?.crest || null
-          },
-
-          away: {
-            id: match.awayTeam?.id,
-            name: match.awayTeam?.name || 'غير محدد',
-            shortName: match.awayTeam?.shortName || null,
-            crest: match.awayTeam?.crest || null
-          }
-        },
-
-        goals: {
-          home: match.score?.fullTime?.home ?? null,
-          away: match.score?.fullTime?.away ?? null
-        },
-
-        prediction: null
+    const competitions = (
+      response.data.competitions || []
+    )
+      .filter(item => item.code)
+      .map(item => ({
+        id: item.id,
+        name: item.name,
+        code: item.code,
+        type: item.type || null,
+        plan: item.plan || null,
+        area: item.area?.name || null
       }));
 
-      // ترتيب المباريات حسب وقت بدايتها
-      fixtures.sort((a, b) =>
-        new Date(a.fixture.date) - new Date(b.fixture.date)
-      );
-
-      dailyCache = {
-        date: today,
-        updatedAt: new Date().toISOString(),
-        fixtures,
-        source: 'football-data.org',
-        sourceCount: response.data.resultSet?.count ?? matches.length,
-        resultSet: response.data.resultSet || null,
-        filters: response.data.filters || null,
-        warning: fixtures.length === 0
-          ? 'لم يرجع مصدر البيانات أي مباريات لهذا التاريخ ضمن المسابقات المتاحة لحسابك'
-          : null
-      };
-
-      return dailyCache;
-
-    } catch (error) {
-      console.error('Daily refresh error:', getApiError(error));
-
-      // الاحتفاظ بآخر بيانات سليمة عند فشل التحديث
-      dailyCache = {
-        ...dailyCache,
-        warning: getApiError(error)
-      };
-
-      throw error;
-
-    } finally {
-      dailyRefreshPromise = null;
-    }
-  })();
-
-  return dailyRefreshPromise;
-}
-
-// ==========================================
-// جلب المسابقات المتاحة للحساب
-// ==========================================
-
-async function getCompetitions(force = false) {
-  if (
-    !force &&
-    competitionsCache.updatedAt &&
-    Date.now() - new Date(competitionsCache.updatedAt).getTime()
-      < COMPETITIONS_CACHE_TTL
-  ) {
-    return competitionsCache;
-  }
-
-  if (competitionsRefreshPromise) {
-    return competitionsRefreshPromise;
-  }
-
-  competitionsRefreshPromise = (async () => {
-    try {
-      const response = await apiGet('/competitions');
-
-      const competitions = (response.data.competitions || []).map(c => ({
-        id: c.id,
-        name: c.name,
-        code: c.code,
-        type: c.type,
-        plan: c.plan,
-        area: c.area?.name || null
-      }));
-
+    if (competitions.length > 0) {
       competitionsCache = {
         updatedAt: new Date().toISOString(),
-        count: competitions.length,
-        competitions
+        list: competitions
       };
 
-      return competitionsCache;
-
-    } finally {
-      competitionsRefreshPromise = null;
+      return competitions;
     }
-  })();
 
-  return competitionsRefreshPromise;
+    throw new Error('لم يرجع المصدر أي مسابقات متاحة');
+
+  } catch (error) {
+    console.error(
+      'Competitions request failed:',
+      getApiError(error)
+    );
+
+    // استخدام القائمة الاحتياطية إذا سبق أن تعذر جلب القائمة
+    if (competitionsCache.list.length > 0) {
+      return competitionsCache.list;
+    }
+
+    return FALLBACK_COMPETITIONS;
+  }
 }
 
-// ==========================================
+
+// ==================================================
+// تحويل بيانات المباراة إلى صيغة الموقع
+// ==================================================
+
+function normalizeMatch(match) {
+  return {
+    fixture: {
+      id: match.id,
+      date: match.utcDate,
+      status: {
+        long: match.status
+      }
+    },
+
+    league: {
+      id: match.competition?.id,
+      name: match.competition?.name || 'غير محدد',
+      code: match.competition?.code || null
+    },
+
+    teams: {
+      home: {
+        id: match.homeTeam?.id,
+        name: match.homeTeam?.name || 'غير محدد'
+      },
+
+      away: {
+        id: match.awayTeam?.id,
+        name: match.awayTeam?.name || 'غير محدد'
+      }
+    },
+
+    goals: {
+      home: match.score?.fullTime?.home ?? null,
+      away: match.score?.fullTime?.away ?? null
+    },
+
+    prediction: null
+  };
+}
+
+
+// ==================================================
+// تحديث مباريات اليوم
+// ==================================================
+
+async function refreshDaily(force = false) {
+  if (refreshPromise && !force) {
+    return refreshPromise;
+  }
+
+  refreshPromise = (async () => {
+    requireApiKey();
+
+    const date = getAmmanDate();
+
+    // جلب المسابقات المتاحة للحساب
+    const competitions = await getAvailableCompetitions();
+
+    const competitionCodes = competitions
+      .map(item => item.code)
+      .filter(Boolean);
+
+    if (competitionCodes.length === 0) {
+      throw new Error('لم يتم العثور على رموز المسابقات');
+    }
+
+    console.log(
+      `Checking ${competitionCodes.length} competitions for ${date}`
+    );
+
+    // طلب واحد يشمل جميع المسابقات المتاحة
+    const response = await axios.get(
+      `${API_BASE}/matches`,
+      {
+        params: {
+          date,
+          competitions: competitionCodes.join(','),
+          limit: 500
+        },
+        ...apiConfig()
+      }
+    );
+
+    const matches = response.data.matches || [];
+
+    // إزالة أي مباراة مكررة
+    const uniqueMatches = Array.from(
+      new Map(
+        matches.map(match => [match.id, match])
+      ).values()
+    );
+
+    // تحويل المباريات إلى صيغة الموقع
+    const fixtures = uniqueMatches
+      .map(normalizeMatch)
+      .sort((a, b) =>
+        new Date(a.fixture.date) -
+        new Date(b.fixture.date)
+      );
+
+    dailyCache = {
+      updatedAt: new Date().toISOString(),
+
+      fixtures,
+
+      source: 'football-data.org',
+
+      sourceCount: matches.length,
+
+      competitionsChecked: competitionCodes.length,
+
+      availableCompetitions: competitions.map(item => ({
+        id: item.id,
+        name: item.name,
+        code: item.code,
+        plan: item.plan,
+        area: item.area
+      })),
+
+      resultSet: {
+        count: response.data.resultSet?.count ?? matches.length,
+        competitions:
+          response.data.resultSet?.competitions || null,
+        first: response.data.resultSet?.first || null,
+        last: response.data.resultSet?.last || null,
+        played: response.data.resultSet?.played ?? null
+      },
+
+      filters: response.data.filters || {},
+
+      warning: fixtures.length === 0
+        ? `لم يعثر المصدر على مباريات بتاريخ ${date} ضمن المسابقات المتاحة`
+        : null
+    };
+
+    console.log(
+      `Daily matches updated: ${fixtures.length}`
+    );
+
+    return dailyCache;
+
+  })();
+
+  try {
+    return await refreshPromise;
+  } finally {
+    refreshPromise = null;
+  }
+}
+
+
+// ==================================================
 // جلب آخر مباريات الفريق
-// ==========================================
+// ==================================================
 
 async function getTeamStats(teamId) {
+  requireApiKey();
+
   if (!teamId) {
     throw new Error('معرّف الفريق غير متوفر');
   }
@@ -287,7 +337,8 @@ async function getTeamStats(teamId) {
 
   if (
     cached &&
-    Date.now() - cached.time < TEAM_CACHE_TTL
+    Date.now() - cached.time <
+      TEAM_CACHE_HOURS * 60 * 60 * 1000
   ) {
     return cached.data;
   }
@@ -300,27 +351,31 @@ async function getTeamStats(teamId) {
   const formatDate = date =>
     date.toISOString().slice(0, 10);
 
-  const response = await apiGet(
-    `/teams/${teamId}/matches`,
+  const response = await axios.get(
+    `${API_BASE}/teams/${teamId}/matches`,
     {
-      dateFrom: formatDate(dateFrom),
-      dateTo: formatDate(dateTo),
-      status: 'FINISHED',
-      limit: 100
+      params: {
+        dateFrom: formatDate(dateFrom),
+        dateTo: formatDate(dateTo),
+        status: 'FINISHED',
+        limit: 100
+      },
+      ...apiConfig()
     }
   );
 
   const matches = (response.data.matches || [])
-    .filter(match => match.status === 'FINISHED')
+    .filter(match =>
+      match.status === 'FINISHED' &&
+      match.score?.fullTime?.home != null &&
+      match.score?.fullTime?.away != null
+    )
     .sort((a, b) =>
       new Date(b.utcDate) - new Date(a.utcDate)
     )
     .slice(0, 10);
 
-  const data = {
-    matches,
-    sourceCount: response.data.resultSet?.count ?? matches.length
-  };
+  const data = { matches };
 
   teamStatsCache.set(teamId, {
     time: Date.now(),
@@ -330,9 +385,10 @@ async function getTeamStats(teamId) {
   return data;
 }
 
-// ==========================================
+
+// ==================================================
 // حساب أداء الفريق
-// ==========================================
+// ==================================================
 
 function calculateTeamPerformance(matches, teamId) {
   if (!matches || matches.length === 0) {
@@ -342,74 +398,66 @@ function calculateTeamPerformance(matches, teamId) {
   let wins = 0;
   let draws = 0;
   let losses = 0;
-
   let goalsFor = 0;
   let goalsAgainst = 0;
 
-  const form = [];
-
   for (const match of matches) {
-    const isHome = Number(match.homeTeam?.id) === Number(teamId);
+    const isHome = match.homeTeam.id === teamId;
 
-    const homeGoals = match.score?.fullTime?.home;
-    const awayGoals = match.score?.fullTime?.away;
+    const scored = isHome
+      ? match.score.fullTime.home
+      : match.score.fullTime.away;
 
-    if (homeGoals == null || awayGoals == null) {
+    const conceded = isHome
+      ? match.score.fullTime.away
+      : match.score.fullTime.home;
+
+    if (scored == null || conceded == null) {
       continue;
     }
-
-    const scored = isHome ? homeGoals : awayGoals;
-    const conceded = isHome ? awayGoals : homeGoals;
 
     goalsFor += scored;
     goalsAgainst += conceded;
 
     if (scored > conceded) {
       wins++;
-      form.push('W');
     } else if (scored === conceded) {
       draws++;
-      form.push('D');
     } else {
       losses++;
-      form.push('L');
     }
   }
 
   const total = wins + draws + losses;
 
-  if (!total) {
+  if (total === 0) {
     return null;
   }
 
   return {
     matches: total,
-
     wins,
     draws,
     losses,
-
     goalsFor,
     goalsAgainst,
 
-    averageScored: Number((goalsFor / total).toFixed(2)),
-    averageConceded: Number((goalsAgainst / total).toFixed(2)),
+    averageScored: Number(
+      (goalsFor / total).toFixed(2)
+    ),
 
-    points: wins * 3 + draws,
+    averageConceded: Number(
+      (goalsAgainst / total).toFixed(2)
+    ),
 
-    form: form.slice(0, 5).join(' - '),
-
-    lastFive: {
-      wins: form.slice(0, 5).filter(x => x === 'W').length,
-      draws: form.slice(0, 5).filter(x => x === 'D').length,
-      losses: form.slice(0, 5).filter(x => x === 'L').length
-    }
+    points: wins * 3 + draws
   };
 }
 
-// ==========================================
-// نموذج بواسون الإحصائي
-// ==========================================
+
+// ==================================================
+// حساب احتمالات بواسون
+// ==================================================
 
 function poissonProbability(lambda, goals) {
   let factorial = 1;
@@ -425,36 +473,50 @@ function poissonProbability(lambda, goals) {
   );
 }
 
-// ==========================================
+
+// ==================================================
 // تصنيف المخاطرة
-// ==========================================
+// ==================================================
 
 function classifyRisk(probability) {
-  if (probability >= 0.75) return 'منخفضة نسبياً';
-  if (probability >= 0.60) return 'متوسطة';
+  if (probability >= 0.75) {
+    return 'منخفضة نسبياً';
+  }
+
+  if (probability >= 0.60) {
+    return 'متوسطة';
+  }
+
   return 'مرتفعة';
 }
 
-// ==========================================
-// حساب أسواق المباراة
-// ==========================================
+
+// ==================================================
+// حساب أسواق الاحتمالات
+// ==================================================
 
 function calculateBetMarkets(homeStats, awayStats) {
   if (!homeStats || !awayStats) {
     throw new Error('بيانات الفرق غير كافية للتحليل');
   }
 
-  // تقدير الأهداف المتوقع
   const homeLambda = Math.max(
     0.2,
-    (homeStats.averageScored + awayStats.averageConceded) / 2
+    (
+      homeStats.averageScored +
+      awayStats.averageConceded
+    ) / 2
   );
 
   const awayLambda = Math.max(
     0.2,
-    (awayStats.averageScored + homeStats.averageConceded) / 2
+    (
+      awayStats.averageScored +
+      homeStats.averageConceded
+    ) / 2
   );
 
+  // رفع الحد إلى 12 لتقليل الاحتمال المتبقي خارج الحساب
   const maxGoals = 12;
 
   let homeWin = 0;
@@ -470,11 +532,15 @@ function calculateBetMarkets(homeStats, awayStats) {
   let homeScores = 0;
   let awayScores = 0;
 
+  let totalProbability = 0;
+
   for (let h = 0; h <= maxGoals; h++) {
     for (let a = 0; a <= maxGoals; a++) {
       const probability =
         poissonProbability(homeLambda, h) *
         poissonProbability(awayLambda, a);
+
+      totalProbability += probability;
 
       if (h > a) {
         homeWin += probability;
@@ -489,11 +555,33 @@ function calculateBetMarkets(homeStats, awayStats) {
       if (h + a >= 3) over25 += probability;
       if (h + a >= 4) over35 += probability;
 
-      if (h > 0 && a > 0) btts += probability;
+      if (h > 0 && a > 0) {
+        btts += probability;
+      }
+
       if (h > 0) homeScores += probability;
       if (a > 0) awayScores += probability;
     }
   }
+
+  // التطبيع لتقليل أثر الاحتمال المتبقي خارج الحد المحسوب
+  const normalize = value =>
+    totalProbability > 0
+      ? value / totalProbability
+      : 0;
+
+  homeWin = normalize(homeWin);
+  draw = normalize(draw);
+  awayWin = normalize(awayWin);
+
+  over05 = normalize(over05);
+  over15 = normalize(over15);
+  over25 = normalize(over25);
+  over35 = normalize(over35);
+
+  btts = normalize(btts);
+  homeScores = normalize(homeScores);
+  awayScores = normalize(awayScores);
 
   const pct = value =>
     Number((value * 100).toFixed(1));
@@ -540,7 +628,9 @@ function calculateBetMarkets(homeStats, awayStats) {
     expectedGoals: {
       home: Number(homeLambda.toFixed(2)),
       away: Number(awayLambda.toFixed(2)),
-      total: Number((homeLambda + awayLambda).toFixed(2))
+      total: Number(
+        (homeLambda + awayLambda).toFixed(2)
+      )
     },
 
     markets,
@@ -554,289 +644,258 @@ function calculateBetMarkets(homeStats, awayStats) {
       bothTeamsScore: classifyRisk(btts)
     },
 
-    note: 'تصنيف المخاطرة إرشادي فقط، والاحتمالات تقديرات إحصائية وليست ضماناً للنتيجة أو الربح'
+    note:
+      'هذه احتمالات إحصائية تقديرية وليست ضماناً لنتائج المباريات أو الأرباح'
   };
 }
 
-// ==========================================
+
+// ==================================================
 // فحص حالة الخدمة
-// ==========================================
+// ==================================================
 
 app.get('/health', (_req, res) => {
   res.json({
     ok: true,
-    name: 'صوفرا كوره',
-    date: getAmmanDate(),
+    website: 'صوفرا كوره',
+    source: 'football-data.org',
     updatedAt: dailyCache.updatedAt,
     matchesCount: dailyCache.fixtures.length,
-    apiConfigured: Boolean(API_KEY)
+    competitionsCount: dailyCache.competitionsChecked
   });
 });
 
-// ==========================================
+
+// ==================================================
 // مباريات اليوم
-// ==========================================
+// ==================================================
 
 app.get('/api/daily', async (_req, res) => {
   try {
-    const data = await refreshDaily();
-    res.json(data);
+    const cacheAge = dailyCache.updatedAt
+      ? Date.now() -
+        new Date(dailyCache.updatedAt).getTime()
+      : Infinity;
+
+    if (
+      !dailyCache.updatedAt ||
+      cacheAge > DAILY_REFRESH_MINUTES * 60 * 1000
+    ) {
+      await refreshDaily();
+    }
+
+    res.json(dailyCache);
 
   } catch (error) {
-    res.status(503).json({
-      error: getApiError(error),
-      date: dailyCache.date,
-      updatedAt: dailyCache.updatedAt,
-      fixtures: dailyCache.fixtures,
-      sourceCount: dailyCache.sourceCount
+    console.error(
+      'Daily endpoint error:',
+      getApiError(error)
+    );
+
+    res.status(
+      dailyCache.updatedAt ? 200 : 503
+    ).json({
+      ...dailyCache,
+      warning: getApiError(error),
+      usingLastSuccessfulData: Boolean(
+        dailyCache.updatedAt
+      )
     });
   }
 });
 
-// ==========================================
-// المسابقات المتاحة للحساب
-// ==========================================
+
+// ==================================================
+// المسابقات المتاحة
+// ==================================================
 
 app.get('/api/competitions', async (_req, res) => {
   try {
-    res.json(await getCompetitions());
-
-  } catch (error) {
-    res.status(503).json({
-      error: getApiError(error)
-    });
-  }
-});
-
-// ==========================================
-// تشخيص مصدر البيانات
-// ==========================================
-
-app.get('/api/diagnostics', async (_req, res) => {
-  try {
-    const [daily, competitions] = await Promise.all([
-      refreshDaily(),
-      getCompetitions()
-    ]);
+    const competitions =
+      await getAvailableCompetitions(true);
 
     res.json({
-      website: 'صوفرا كوره',
-
-      date: getAmmanDate(),
-
-      source: 'football-data.org',
-
-      dailyMatches: {
-        count: daily.fixtures.length,
-        sourceCount: daily.sourceCount,
-        updatedAt: daily.updatedAt,
-        warning: daily.warning,
-        resultSet: daily.resultSet,
-        filters: daily.filters
-      },
-
-      availableCompetitions: {
-        count: competitions.count,
-        updatedAt: competitions.updatedAt,
-        list: competitions.competitions
-      }
+      count: competitions.length,
+      updatedAt: competitionsCache.updatedAt,
+      competitions
     });
 
   } catch (error) {
     res.status(503).json({
-      error: getApiError(error),
-      dailyMatchesCount: dailyCache.fixtures.length
-    });
-  }
-});
-
-// ==========================================
-// تحليل مباراة
-// ==========================================
-
-async function performAnalysis(matchId) {
-  const daily = await refreshDaily();
-
-  const dailyMatch = daily.fixtures.find(
-    match => Number(match.fixture.id) === Number(matchId)
-  );
-
-  if (!dailyMatch) {
-    const error = new Error('المباراة غير موجودة في قائمة مباريات اليوم');
-    error.statusCode = 404;
-    throw error;
-  }
-
-  const homeId = dailyMatch.teams.home.id;
-  const awayId = dailyMatch.teams.away.id;
-
-  if (!homeId || !awayId) {
-    const error = new Error('معرّفات الفريقين غير متوفرة');
-    error.statusCode = 400;
-    throw error;
-  }
-
-  const [homeData, awayData] = await Promise.all([
-    getTeamStats(homeId),
-    getTeamStats(awayId)
-  ]);
-
-  const homeStats = calculateTeamPerformance(
-    homeData.matches,
-    homeId
-  );
-
-  const awayStats = calculateTeamPerformance(
-    awayData.matches,
-    awayId
-  );
-
-  if (!homeStats || !awayStats) {
-    const error = new Error(
-      'لا توجد مباريات سابقة كافية لتحليل الفريقين'
-    );
-
-    error.statusCode = 422;
-    throw error;
-  }
-
-  const analysis = calculateBetMarkets(
-    homeStats,
-    awayStats
-  );
-
-  return {
-    matchId,
-
-    match: {
-      home: dailyMatch.teams.home.name,
-      away: dailyMatch.teams.away.name,
-      league: dailyMatch.league.name,
-      date: dailyMatch.fixture.date,
-      status: dailyMatch.fixture.status.long
-    },
-
-    home: {
-      name: dailyMatch.teams.home.name,
-      stats: homeStats
-    },
-
-    away: {
-      name: dailyMatch.teams.away.name,
-      stats: awayStats
-    },
-
-    analysis,
-
-    confidence: {
-      status: 'غير معايرة',
-      explanation: 'النموذج لم يخضع بعد لاختبارات تاريخية كافية لقياس دقة توقعاته'
-    },
-
-    methodology: {
-      model: 'Poisson',
-      matchesPerTeam: 10,
-      dataSource: 'football-data.org',
-      note: 'يعتمد التحليل على متوسط التسجيل والاستقبال في آخر المباريات المتاحة، ولا يتضمن حالياً الإصابات أو التشكيلات أو ظروف المباراة'
-    },
-
-    note: 'الاحتمالات تقديرات إحصائية وليست ضماناً لنتائج المباريات أو الأرباح'
-  };
-}
-
-app.get('/api/analyze/:matchId', async (req, res) => {
-  const matchId = Number(req.params.matchId);
-
-  if (!Number.isInteger(matchId) || matchId <= 0) {
-    return res.status(400).json({
-      error: 'رقم المباراة غير صحيح'
-    });
-  }
-
-  try {
-    // منع تنفيذ نفس التحليل عدة مرات بالتزامن
-    if (!analysisInProgress.has(matchId)) {
-      const promise = performAnalysis(matchId);
-
-      analysisInProgress.set(matchId, promise);
-
-      promise.finally(() => {
-        analysisInProgress.delete(matchId);
-      }).catch(() => {});
-    }
-
-    const result = await analysisInProgress.get(matchId);
-
-    res.json(result);
-
-  } catch (error) {
-    console.error('Analysis error:', getApiError(error));
-
-    res.status(error.statusCode || 503).json({
       error: getApiError(error)
     });
   }
 });
 
-// ==========================================
+
+// ==================================================
+// تحليل مباراة
+// ==================================================
+
+app.get('/api/analyze/:matchId', async (req, res) => {
+  try {
+    const matchId = Number(req.params.matchId);
+
+    if (
+      !Number.isInteger(matchId) ||
+      matchId <= 0
+    ) {
+      return res.status(400).json({
+        error: 'رقم المباراة غير صحيح'
+      });
+    }
+
+    if (!dailyCache.updatedAt) {
+      await refreshDaily();
+    }
+
+    const dailyMatch = dailyCache.fixtures.find(
+      match => match.fixture.id === matchId
+    );
+
+    if (!dailyMatch) {
+      return res.status(404).json({
+        error: 'المباراة غير موجودة في قائمة مباريات اليوم'
+      });
+    }
+
+    const homeId = dailyMatch.teams.home.id;
+    const awayId = dailyMatch.teams.away.id;
+
+    if (!homeId || !awayId) {
+      return res.status(400).json({
+        error: 'معرّفات الفريقين غير متوفرة'
+      });
+    }
+
+    const [homeData, awayData] = await Promise.all([
+      getTeamStats(homeId),
+      getTeamStats(awayId)
+    ]);
+
+    const homeStats = calculateTeamPerformance(
+      homeData.matches,
+      homeId
+    );
+
+    const awayStats = calculateTeamPerformance(
+      awayData.matches,
+      awayId
+    );
+
+    if (!homeStats || !awayStats) {
+      return res.status(422).json({
+        error: 'لا توجد مباريات سابقة كافية لتحليل الفريقين'
+      });
+    }
+
+    const analysis = calculateBetMarkets(
+      homeStats,
+      awayStats
+    );
+
+    res.json({
+      matchId,
+
+      match: {
+        home: dailyMatch.teams.home.name,
+        away: dailyMatch.teams.away.name,
+        league: dailyMatch.league.name,
+        date: dailyMatch.fixture.date
+      },
+
+      home: {
+        name: dailyMatch.teams.home.name,
+        stats: homeStats
+      },
+
+      away: {
+        name: dailyMatch.teams.away.name,
+        stats: awayStats
+      },
+
+      analysis,
+
+      confidence: {
+        status: 'غير معايرة',
+        explanation:
+          'لا يمكن إعطاء نسبة ثقة علمية قبل اختبار النموذج على نتائج تاريخية مستقلة'
+      },
+
+      note:
+        'الاحتمالات تقديرات إحصائية أولية وليست ضماناً لنتائج المباريات أو الأرباح'
+    });
+
+  } catch (error) {
+    console.error(
+      'Analysis error:',
+      getApiError(error)
+    );
+
+    res.status(503).json({
+      error: getApiError(error)
+    });
+  }
+});
+
+
+// ==================================================
 // تحديث يدوي للمباريات
-// ==========================================
+// ==================================================
 
 app.post('/api/refresh', async (_req, res) => {
   try {
-    const data = await refreshDaily(true);
-    res.json(data);
+    const result = await refreshDaily(true);
+    res.json(result);
 
   } catch (error) {
+    console.error(
+      'Manual refresh failed:',
+      getApiError(error)
+    );
+
     res.status(503).json({
-      error: getApiError(error)
+      error: getApiError(error),
+      updatedAt: dailyCache.updatedAt,
+      fixtures: dailyCache.fixtures
     });
   }
 });
 
-// ==========================================
-// تنظيف التخزين المؤقت عند الحاجة
-// ==========================================
 
-app.post('/api/clear-cache', (_req, res) => {
-  teamStatsCache.clear();
+// ==================================================
+// تحديث تلقائي كل 15 دقيقة
+// ==================================================
 
-  competitionsCache = {
-    updatedAt: null,
-    competitions: []
-  };
-
-  res.json({
-    success: true,
-    message: 'تم مسح التخزين المؤقت'
-  });
-});
-
-// ==========================================
-// التحديث التلقائي
-// ==========================================
-
-// تحديث المباريات كل 15 دقيقة
 cron.schedule(
   '*/15 * * * *',
   () => {
-    refreshDaily(true).catch(error =>
-      console.error('Scheduled refresh failed:', getApiError(error))
-    );
+    refreshDaily().catch(error => {
+      console.error(
+        'Scheduled refresh failed:',
+        getApiError(error)
+      );
+    });
   },
   {
     timezone: TIME_ZONE
   }
 );
 
-// ==========================================
-// تشغيل الموقع
-// ==========================================
+
+// ==================================================
+// تشغيل الخادم
+// ==================================================
 
 app.listen(PORT, () => {
-  console.log(`صوفرا كوره يعمل على المنفذ ${PORT}`);
-
-  refreshDaily(true).catch(error =>
-    console.error('Initial refresh failed:', getApiError(error))
+  console.log(
+    `صوفرا كوره يعمل على المنفذ ${PORT}`
   );
+
+  refreshDaily().catch(error => {
+    console.error(
+      'Initial refresh failed:',
+      getApiError(error)
+    );
+  });
 });
