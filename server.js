@@ -53,13 +53,15 @@ async function refreshDaily() {
       }
     },
     league: {
-      name: match.competition?.name || 'غير محدد'
+      id: match.homeTeam?.id,
+      name: match.homeTeam?.name || 'غير محدد'
     },
     teams: {
       home: {
         name: match.homeTeam?.name || 'غير محدد'
       },
       away: {
+        id: match.awayTeam?.id,
         name: match.awayTeam?.name || 'غير محدد'
       }
     },
