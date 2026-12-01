@@ -1,27 +1,42 @@
 
-plugins {
-    id 'com.android.application'
-    id 'org.jetbrains.kotlin.android'
-}
+name: Build Android APK
 
-android {
-    namespace 'com.matchpredictorai'
-    compileSdk 35
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
 
-    defaultConfig {
-        applicationId 'com.matchpredictorai'
-        minSdk 24
-        targetSdk 35
-        versionCode 1
-        versionName '1.0'
-    }
+jobs:
+  build:
+    runs-on: ubuntu-latest
 
-    compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
-    }
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-    kotlinOptions {
-        jvmTarget = '17'
-    }
-}
+      - name: Extract project ZIP
+        run: |
+          unzip -o MatchPredictorAI-source.zip -d /tmp/project
+          rsync -a /tmp/project/MatchPredictorAI/ ./
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
+        run: gradle --no-daemon assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MatchPredictorAI-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
