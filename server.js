@@ -11,7 +11,7 @@ app.use(express.json());
 
 // تشغيل واجهة الموقع
 app.use(express.static(
-  path.join(__dirname, '..', 'MatchPredictorAI-Website', 'public')
+  path.join(__dirname, 'MatchPredictorAI-Website', 'public')
 ));
 
 const PORT = process.env.PORT || 3000;
