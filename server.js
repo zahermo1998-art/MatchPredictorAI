@@ -44,33 +44,35 @@ async function refreshDaily() {
 
   const matches = response.data.matches || [];
 
-  const fixtures = matches.map(match => ({
-    fixture: {
-      id: match.id,
-      date: match.utcDate,
-      status: {
-        long: match.status
-      }
-    },
-    league: {
+  
+const fixtures = matches.map(match => ({
+  fixture: {
+    id: match.id,
+    date: match.utcDate,
+    status: {
+      long: match.status
+    }
+  },
+  league: {
+    id: match.competition?.id,
+    name: match.competition?.name || 'غير محدد'
+  },
+  teams: {
+    home: {
       id: match.homeTeam?.id,
       name: match.homeTeam?.name || 'غير محدد'
     },
-    teams: {
-      home: {
-        name: match.homeTeam?.name || 'غير محدد'
-      },
-      away: {
-        id: match.awayTeam?.id,
-        name: match.awayTeam?.name || 'غير محدد'
-      }
-    },
-    goals: {
-      home: match.score?.fullTime?.home,
-      away: match.score?.fullTime?.away
-    },
-    prediction: null
-  }));
+    away: {
+      id: match.awayTeam?.id,
+      name: match.awayTeam?.name || 'غير محدد'
+    }
+  },
+  goals: {
+    home: match.score?.fullTime?.home,
+    away: match.score?.fullTime?.away
+  },
+  prediction: null
+}));
 
   dailyCache = {
     updatedAt: new Date().toISOString(),
