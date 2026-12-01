@@ -204,6 +204,60 @@ app.get('/api/daily', async (_req, res) => {
   }
 });
 
+app.get('/api/analyze/:matchId', async (req, res) => {
+  try {
+    const matchId = Number(req.params.matchId);
+
+    if (!Number.isInteger(matchId) || matchId <= 0) {
+      return res.status(400).json({ error: 'رقم المباراة غير صحيح' });
+    }
+
+    const dailyMatch = dailyCache.fixtures.find(
+      match => match.fixture.id === matchId
+    );
+
+    if (!dailyMatch) {
+      return res.status(404).json({
+        error: 'المباراة غير موجودة في قائمة مباريات اليوم'
+      });
+    }
+
+    const homeId = dailyMatch.teams.home.id;
+    const awayId = dailyMatch.teams.away.id;
+
+    const [homeData, awayData] = await Promise.all([
+      getTeamStats(homeId),
+      getTeamStats(awayId)
+    ]);
+
+    const homeStats = calculateTeamPerformance(
+      homeData.matches,
+      homeId
+    );
+
+    const awayStats = calculateTeamPerformance(
+      awayData.matches,
+      awayId
+    );
+
+    res.json({
+      matchId,
+      home: {
+        name: dailyMatch.teams.home.name,
+        stats: homeStats
+      },
+      away: {
+        name: dailyMatch.teams.away.name,
+        stats: awayStats
+      },
+      note: 'تحليل إحصائي أولي وليس ضماناً لنتيجة المباراة'
+    });
+  } catch (error) {
+    res.status(503).json({
+      error: error.response?.data?.message || error.message
+    });
+  }
+});
 app.post('/api/refresh', async (_req, res) => {
   try {
     res.json(await refreshDaily());
