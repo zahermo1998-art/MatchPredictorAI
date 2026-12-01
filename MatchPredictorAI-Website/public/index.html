@@ -1,96 +1,472 @@
+
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0b1220">
-<title>MatchPredictorAI | محلل المباريات</title>
+<title>صوفرا كوره | تحليل المباريات</title>
 <style>
-:root{--bg:#0b1220;--panel:#121d30;--panel2:#17243a;--line:#263650;--text:#edf3fb;--muted:#9aabc2;--gold:#e4bd69;--green:#55c69a;--red:#ef8888}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% -20%,#203454 0,transparent 55%),var(--bg);color:var(--text);font-family:Tahoma,Arial,sans-serif;min-height:100vh}
+:root{
+--bg:#0b1220;--panel:#121d30;--panel2:#17243a;
+--line:#263650;--text:#edf3fb;--muted:#9aabc2;
+--gold:#e4bd69;--green:#55c69a;--red:#ef8888
+}
+*{box-sizing:border-box}
+body{
+margin:0;background:radial-gradient(ellipse at 50% -20%,#203454 0,transparent 55%),var(--bg);
+color:var(--text);font-family:Tahoma,Arial,sans-serif;min-height:100vh
+}
 .wrap{max-width:1100px;margin:auto;padding:24px 16px 50px}
-header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:20px}
-.brand{display:flex;align-items:center;gap:12px}.logo{width:46px;height:46px;border-radius:14px;background:linear-gradient(135deg,#e9c978,#98723b);display:grid;place-items:center;color:#101827;font-weight:900;font-size:20px}
-h1{font-size:22px;margin:0 0 5px}.sub{color:var(--muted);font-size:13px}
-button{border:0;border-radius:11px;padding:12px 18px;background:var(--gold);color:#172033;font-weight:bold;cursor:pointer;font-size:14px}button:disabled{opacity:.6;cursor:wait}
-.meta{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:22px 0}.pill{border:1px solid var(--line);background:#101a2b;color:var(--muted);padding:8px 12px;border-radius:99px;font-size:12px}
-h2{font-size:18px;margin:26px 0 14px}.status{color:var(--muted);font-size:14px;padding:18px 4px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:14px}
-.card{background:linear-gradient(160deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:17px;padding:17px;min-width:0}
-.league{color:var(--gold);font-size:12px;margin-bottom:13px}.teams{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;text-align:center;font-weight:bold;min-height:54px}.team{overflow-wrap:anywhere}.vs{color:var(--muted);font-size:12px}.time{color:var(--muted);font-size:12px;text-align:center;margin:12px 0}
-.tip{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}.tip-title{color:var(--gold);font-size:12px;margin-bottom:6px}.tip p{margin:0;font-size:14px;line-height:1.7}.foot{margin-top:30px;color:var(--muted);font-size:11px;line-height:1.8;text-align:center}
-.empty{background:var(--panel);border:1px dashed var(--line);border-radius:15px;padding:25px;color:var(--muted);text-align:center;line-height:1.8}
-@media(max-width:560px){.wrap{padding:17px 12px 35px}h1{font-size:19px}button{width:100%}header{align-items:stretch}.brand{align-items:flex-start}}
+header{
+display:flex;align-items:center;justify-content:space-between;
+gap:16px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:20px
+}
+.brand{display:flex;align-items:center;gap:12px}
+.logo{
+width:48px;height:48px;border-radius:14px;
+background:linear-gradient(135deg,#e9c978,#98723b);
+display:grid;place-items:center;color:#101827;font-weight:900;font-size:21px
+}
+h1{font-size:23px;margin:0 0 5px}
+.sub{color:var(--muted);font-size:13px}
+button{
+border:0;border-radius:11px;padding:12px 18px;
+background:var(--gold);color:#172033;font-weight:bold;
+cursor:pointer;font-size:14px;font-family:inherit
+}
+button:disabled{opacity:.6;cursor:wait}
+.meta{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:22px 0}
+.pill{
+border:1px solid var(--line);background:#101a2b;color:var(--muted);
+padding:8px 12px;border-radius:99px;font-size:12px
+}
+h2{font-size:18px;margin:26px 0 14px}
+.status{color:var(--muted);font-size:14px;padding:18px 4px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px}
+.card{
+background:linear-gradient(160deg,var(--panel2),var(--panel));
+border:1px solid var(--line);border-radius:17px;padding:17px;min-width:0
+}
+.league{color:var(--gold);font-size:12px;margin-bottom:17px}
+.teams{
+display:grid;grid-template-columns:minmax(0,1fr) 42px minmax(0,1fr);
+align-items:center;gap:12px;text-align:center;font-weight:bold;min-height:65px
+}
+.team{overflow-wrap:anywhere;font-size:15px;line-height:1.6}
+.vs{
+color:var(--gold);font-size:13px;font-weight:bold;
+background:#0e192a;border:1px solid var(--line);
+border-radius:9px;padding:9px 5px
+}
+.time-box{
+margin:17px 0 13px;padding:13px 8px;text-align:center;
+background:#0e192a;border:1px solid var(--line);border-radius:12px
+}
+.time-label{font-size:11px;color:var(--muted);margin-bottom:7px}
+.time{font-size:20px;color:var(--gold);font-weight:bold;direction:ltr}
+.date{font-size:12px;color:var(--muted);margin-top:7px}
+.match-status{font-size:12px;color:var(--green);margin-top:7px}
+.analyze-btn{width:100%;margin-top:5px}
+.analysis{
+display:none;border-top:1px solid var(--line);
+margin-top:16px;padding-top:15px
+}
+.analysis.show{display:block}
+.analysis-title{color:var(--gold);font-size:14px;font-weight:bold;margin-bottom:12px}
+.loading{color:var(--muted);font-size:13px;text-align:center;padding:12px}
+.error{color:var(--red);font-size:13px;line-height:1.8}
+.stats-grid{
+display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px
+}
+.stat{
+background:#0e192a;border:1px solid var(--line);
+border-radius:10px;padding:11px 9px;text-align:center
+}
+.stat-name{font-size:11px;color:var(--muted);margin-bottom:7px}
+.stat-value{font-size:19px;font-weight:bold;color:var(--gold)}
+.section-title{font-size:13px;color:var(--gold);margin:17px 0 9px}
+.market{
+display:flex;justify-content:space-between;align-items:center;
+gap:8px;padding:10px 9px;border-bottom:1px solid var(--line);
+font-size:12px
+}
+.market:last-child{border-bottom:0}
+.market strong{font-size:14px;color:var(--text);direction:ltr}
+.risk{font-size:11px;padding:5px 8px;border-radius:7px;background:#263650;color:var(--muted)}
+.risk.low{color:var(--green)}
+.risk.high{color:var(--red)}
+.note{
+margin-top:13px;padding:11px;background:#0e192a;
+border-radius:9px;color:var(--muted);font-size:11px;line-height:1.8
+}
+.foot{
+margin-top:30px;color:var(--muted);font-size:11px;
+line-height:1.8;text-align:center
+}
+.empty{
+background:var(--panel);border:1px dashed var(--line);
+border-radius:15px;padding:25px;color:var(--muted);
+text-align:center;line-height:1.8
+}
+@media(max-width:560px){
+.wrap{padding:17px 12px 35px}
+h1{font-size:20px}
+button{width:100%}
+header{align-items:stretch}
+.brand{align-items:flex-start}
+.team{font-size:13px}
+.time{font-size:19px}
+}
 </style>
 </head>
 <body>
 <div class="wrap">
+
 <header>
- <div class="brand"><div class="logo">M</div><div><h1>MatchPredictorAI</h1><div class="sub">منصة متابعة وتحليل مباريات كرة القدم</div></div></div>
+ <div class="brand">
+  <div class="logo">ص</div>
+  <div>
+   <h1>صوفرا كوره</h1>
+   <div class="sub">منصة متابعة وتحليل مباريات كرة القدم</div>
+  </div>
+ </div>
  <button id="refresh">تحديث مباريات اليوم</button>
 </header>
-<div class="meta"><span class="pill" id="today"></span><span class="pill">التوقيت: عمّان</span><span class="pill" id="updated">لم يتم التحديث بعد</span></div>
+
+<div class="meta">
+ <span class="pill" id="today"></span>
+ <span class="pill">التوقيت: عمّان</span>
+ <span class="pill" id="updated">لم يتم التحديث بعد</span>
+</div>
+
 <h2>مباريات اليوم</h2>
 <div id="status" class="status">جاري الاتصال بمصدر المباريات...</div>
 <div id="matches" class="grid"></div>
-<div class="foot">الترشيحات معلومات تحليلية وليست ضماناً للنتائج أو الأرباح. كرة القدم تنطوي على عدم يقين، واتخذ قراراتك بمسؤولية.</div>
+
+<div class="foot">
+التحليلات تقديرات إحصائية أولية وليست ضماناً للنتائج أو الأرباح.
+كرة القدم تنطوي على عدم يقين، واتخذ قراراتك بمسؤولية.
 </div>
+</div>
+
 <script>
-const API_URL = "https://matchpredictorai.onrender.com/api/daily";
+const API_BASE = "https://matchpredictorai.onrender.com";
+const API_URL = API_BASE + "/api/daily";
 const $ = id => document.getElementById(id);
-const today = new Intl.DateTimeFormat('ar-JO',{dateStyle:'full',timeZone:'Asia/Amman'}).format(new Date());
-$('today').textContent = today;
+
+const teamArabic = {
+"Coventry City FC":"كوفنتري سيتي",
+"Coventry City":"كوفنتري سيتي",
+"Ipswich Town FC":"إيبسويتش تاون",
+"Ipswich Town":"إيبسويتش تاون",
+"Arsenal FC":"أرسنال",
+"Manchester City FC":"مانشستر سيتي",
+"Manchester United FC":"مانشستر يونايتد",
+"Liverpool FC":"ليفربول",
+"Chelsea FC":"تشيلسي",
+"Tottenham Hotspur FC":"توتنهام",
+"Newcastle United FC":"نيوكاسل يونايتد",
+"Aston Villa FC":"أستون فيلا",
+"Everton FC":"إيفرتون",
+"Brighton & Hove Albion FC":"برايتون",
+"West Ham United FC":"وست هام",
+"Brentford FC":"برينتفورد",
+"Fulham FC":"فولهام",
+"Crystal Palace FC":"كريستال بالاس",
+"Nottingham Forest FC":"نوتنغهام فورست",
+"Sunderland AFC":"سندرلاند",
+"Leeds United FC":"ليدز يونايتد",
+"Hull City FC":"هال سيتي",
+"AFC Bournemouth":"بورنموث",
+"Real Madrid CF":"ريال مدريد",
+"FC Barcelona":"برشلونة",
+"Club Atlético de Madrid":"أتلتيكو مدريد",
+"Sevilla FC":"إشبيلية",
+"Valencia CF":"فالنسيا",
+"Real Betis":"ريال بيتيس",
+"FC Bayern München":"بايرن ميونخ",
+"Borussia Dortmund":"بوروسيا دورتموند",
+"Bayer 04 Leverkusen":"باير ليفركوزن",
+"RB Leipzig":"لايبزيغ",
+"Juventus FC":"يوفنتوس",
+"Inter Milan":"إنتر ميلان",
+"AC Milan":"ميلان",
+"SSC Napoli":"نابولي",
+"AS Roma":"روما",
+"Paris Saint-Germain FC":"باريس سان جيرمان",
+"Olympique de Marseille":"مارسيليا",
+"AS Monaco":"موناكو"
+};
+
+function translateTeam(name){
+ return teamArabic[name] || name;
+}
 
 function asArray(data){
-  if(Array.isArray(data)) return data;
-  for(const key of ['matches','response','fixtures','data','results']) if(Array.isArray(data?.[key])) return data[key];
-  return [];
+ if(Array.isArray(data)) return data;
+ for(const key of ['matches','response','fixtures','data','results']){
+  if(Array.isArray(data?.[key])) return data[key];
+ }
+ return [];
 }
-function val(obj, paths, fallback='غير محدد'){
-  for(const path of paths){
-    let v=obj;
-    for(const part of path.split('.')) v=v?.[part];
-    if(v!==undefined && v!==null && v!=='') return String(v);
+
+function getValue(obj,paths,fallback='غير محدد'){
+ for(const path of paths){
+  let value=obj;
+  for(const part of path.split('.')) value=value?.[part];
+  if(value!==undefined && value!==null && value!==''){
+   return value;
   }
-  return fallback;
+ }
+ return fallback;
 }
+
+function formatMatchDate(dateValue){
+ const date=new Date(dateValue);
+ if(Number.isNaN(date.getTime())){
+  return {time:'غير متاح',date:''};
+ }
+ return {
+  time:new Intl.DateTimeFormat('ar-JO',{
+   hour:'2-digit',minute:'2-digit',hour12:true,
+   timeZone:'Asia/Amman'
+  }).format(date),
+  date:new Intl.DateTimeFormat('ar-JO',{
+   day:'numeric',month:'long',year:'numeric',
+   timeZone:'Asia/Amman'
+  }).format(date)
+ };
+}
+
+function riskClass(value){
+ if(value==='منخفضة') return 'low';
+ if(value==='مرتفعة') return 'high';
+ return '';
+}
+
+function marketRow(name,value,risk){
+ return `
+ <div class="market">
+  <span>${name}
+   ${risk ? `<span class="risk ${riskClass(risk)}">${risk} المخاطرة</span>` : ''}
+  </span>
+  <strong>${Number(value).toFixed(1)}%</strong>
+ </div>`;
+}
+
+function renderAnalysis(data,container){
+ const a=data.analysis;
+ if(!a || !a.markets){
+  container.innerHTML='<div class="error">لم تصل بيانات التحليل بالشكل المتوقع.</div>';
+  return;
+ }
+
+ const m=a.markets;
+ const expected=a.expectedGoals || {};
+ const risk=a.risk || {};
+
+ container.innerHTML=`
+ <div class="analysis-title">نتائج التحليل الإحصائي</div>
+
+ <div class="stats-grid">
+  <div class="stat">
+   <div class="stat-name">الأهداف المتوقعة لصاحب الأرض</div>
+   <div class="stat-value">${Number(expected.home || 0).toFixed(2)}</div>
+  </div>
+  <div class="stat">
+   <div class="stat-name">الأهداف المتوقعة للضيف</div>
+   <div class="stat-value">${Number(expected.away || 0).toFixed(2)}</div>
+  </div>
+  <div class="stat">
+   <div class="stat-name">إجمالي الأهداف المتوقع</div>
+   <div class="stat-value">${Number(expected.total || 0).toFixed(2)}</div>
+  </div>
+  <div class="stat">
+   <div class="stat-name">المباريات في العينة لكل فريق</div>
+   <div class="stat-value">${data.home?.stats?.matches || 0}</div>
+  </div>
+ </div>
+
+ <div class="section-title">احتمالات نتيجة المباراة</div>
+ ${marketRow('فوز '+translateTeam(data.match.home),m.result.homeWin,risk.homeWin)}
+ ${marketRow('التعادل',m.result.draw,risk.draw)}
+ ${marketRow('فوز '+translateTeam(data.match.away),m.result.awayWin,risk.awayWin)}
+
+ <div class="section-title">فرص مزدوجة</div>
+ ${marketRow('فوز صاحب الأرض أو التعادل',m.doubleChance.homeOrDraw)}
+ ${marketRow('فوز الضيف أو التعادل',m.doubleChance.awayOrDraw)}
+ ${marketRow('أحد الفريقين يفوز',m.doubleChance.eitherTeam)}
+
+ <div class="section-title">مجموع الأهداف</div>
+ ${marketRow('أكثر من 0.5 هدف',m.totals.over05)}
+ ${marketRow('أكثر من 1.5 هدف',m.totals.over15)}
+ ${marketRow('أكثر من 2.5 هدف',m.totals.over25,risk.over25)}
+ ${marketRow('أكثر من 3.5 هدف',m.totals.over35)}
+ ${marketRow('أقل من 2.5 هدف',m.totals.under25,risk.under25)}
+
+ <div class="section-title">تسجيل الفريقين</div>
+ ${marketRow('نعم - الفريقان يسجلان',m.bothTeamsToScore.yes,risk.bothTeamsScore)}
+ ${marketRow('لا - ليس كلاهما',m.bothTeamsToScore.no)}
+
+ <div class="section-title">احتمال تسجيل الأهداف</div>
+ ${marketRow('تسجيل '+translateTeam(data.match.home),m.teamToScore.home)}
+ ${marketRow('تسجيل '+translateTeam(data.match.away),m.teamToScore.away)}
+
+ <div class="note">
+  <strong>مستوى معايرة النموذج:</strong>
+  ${data.confidence?.status || 'غير معايرة'}.
+  ${data.confidence?.explanation || ''}
+  <br>${a.note || data.note || ''}
+ </div>`;
+}
+
+async function analyzeMatch(matchId,button,container){
+ if(!matchId){
+  container.innerHTML='<div class="error">رقم المباراة غير متوفر.</div>';
+  container.classList.add('show');
+  return;
+ }
+
+ container.classList.add('show');
+ container.innerHTML='<div class="loading">جاري حساب وتحميل تحليل المباراة...</div>';
+ button.disabled=true;
+ button.textContent='جاري التحليل...';
+
+ try{
+  const response=await fetch(
+   `${API_BASE}/api/analyze/${encodeURIComponent(matchId)}`,
+   {cache:'no-store'}
+  );
+  if(!response.ok){
+   throw new Error('تعذر الحصول على التحليل. رمز الخدمة: '+response.status);
+  }
+  const data=await response.json();
+  renderAnalysis(data,container);
+  button.textContent='إخفاء التحليل';
+ }catch(error){
+  container.innerHTML=`<div class="error">${error.message}</div>`;
+  button.textContent='إعادة محاولة التحليل';
+ }finally{
+  button.disabled=false;
+ }
+}
+
 function render(data){
-  const list=asArray(data);
-  $('matches').innerHTML='';
-  if(!list.length){
-    $('status').textContent='';
-    $('matches').innerHTML='<div class="empty">تم الاتصال بالخدمة، لكن لم تصل قائمة مباريات بصيغة معروفة.<br>يمكن مراجعة استجابة واجهة البيانات لضبط عرض الحقول.</div>';
+ const list=asArray(data);
+ $('matches').innerHTML='';
+
+ if(!list.length){
+  $('status').textContent='';
+  $('matches').innerHTML=
+   '<div class="empty">تم الاتصال بالخدمة، لكن لا توجد مباريات متاحة حالياً.</div>';
+  return;
+ }
+
+ $('status').textContent=`تم العثور على ${list.length} مباراة`;
+
+ for(const match of list){
+  const homeRaw=getValue(match,[
+   'teams.home.name','homeTeam.name','home.name','home_team'
+  ]);
+  const awayRaw=getValue(match,[
+   'teams.away.name','awayTeam.name','away.name','away_team'
+  ]);
+  const home=translateTeam(String(homeRaw));
+  const away=translateTeam(String(awayRaw));
+
+  const league=getValue(match,[
+   'league.name','competition.name','league'
+  ],'مباراة كرة قدم');
+
+  const dateValue=getValue(match,[
+   'fixture.date','utcDate','date','time','kickoff'
+  ],null);
+
+  const matchDate=formatMatchDate(dateValue);
+  const matchStatus=getValue(match,[
+   'fixture.status.long','status.long','status'
+  ],'لم تبدأ');
+
+  const matchId=getValue(match,['fixture.id','id'],null);
+
+  const card=document.createElement('article');
+  card.className='card';
+
+  card.innerHTML=`
+   <div class="league"></div>
+   <div class="teams">
+    <div class="team home"></div>
+    <div class="vs">VS</div>
+    <div class="team away"></div>
+   </div>
+   <div class="time-box">
+    <div class="time-label">موعد انطلاق المباراة - بتوقيت الأردن</div>
+    <div class="time"></div>
+    <div class="date"></div>
+    <div class="match-status"></div>
+   </div>
+   <button class="analyze-btn">تحليل المباراة</button>
+   <div class="analysis"></div>
+  `;
+
+  card.querySelector('.league').textContent=league;
+  card.querySelector('.home').textContent=home;
+  card.querySelector('.away').textContent=away;
+  card.querySelector('.time').textContent=matchDate.time;
+  card.querySelector('.date').textContent=matchDate.date;
+  card.querySelector('.match-status').textContent=matchStatus;
+
+  const button=card.querySelector('.analyze-btn');
+  const analysisBox=card.querySelector('.analysis');
+
+  button.addEventListener('click',()=>{
+   if(analysisBox.classList.contains('show') &&
+      button.textContent==='إخفاء التحليل'){
+    analysisBox.classList.remove('show');
+    button.textContent='تحليل المباراة';
     return;
-  }
-  $('status').textContent=`تم العثور على ${list.length} مباراة`;
-  for(const m of list){
-    const home=val(m,['homeTeam.name','home.name','teams.home.name','home_team','homeTeam','home']);
-    const away=val(m,['awayTeam.name','away.name','teams.away.name','away_team','awayTeam','away']);
-    const league=val(m,['league.name','competition.name','league','tournament'],'مباراة كرة قدم');
-    const time=val(m,['fixture.date','date','time','kickoff'],'موعد المباراة غير متاح');
-    const status=val(m,['fixture.status.long','status.long','status'],'لم تبدأ / غير محدد');
-    const prediction=val(m,['prediction.recommendation','prediction','tip','analysis.recommendation'],'لا يتوفر ترشيح موثوق لهذه المباراة حالياً');
-    const card=document.createElement('article');card.className='card';
-    card.innerHTML=`<div class="league"></div><div class="teams"><div class="team home"></div><div class="vs">VS</div><div class="team away"></div></div><div class="time"></div><div class="tip"><div class="tip-title">الترشيح / الملاحظة</div><p></p></div>`;
-    card.querySelector('.league').textContent=league;
-    card.querySelector('.home').textContent=home;
-    card.querySelector('.away').textContent=away;
-    card.querySelector('.time').textContent=`${time} · ${status}`;
-    card.querySelector('.tip p').textContent=prediction;
-    $('matches').appendChild(card);
-  }
+   }
+   analyzeMatch(matchId,button,analysisBox);
+  });
+
+  $('matches').appendChild(card);
+ }
 }
+
 async function load(){
-  $('refresh').disabled=true;$('status').textContent='جاري تحميل المباريات...';$('matches').innerHTML='';
-  try{
-    const response=await fetch(API_URL,{cache:'no-store'});
-    if(!response.ok) throw new Error(`الخدمة أعادت رمز ${response.status}`);
-    const data=await response.json();render(data);
-    $('updated').textContent='آخر تحديث: '+new Intl.DateTimeFormat('ar-JO',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Amman'}).format(new Date());
-  }catch(e){
-    $('status').textContent='تعذر تحميل المباريات: '+e.message;
-    $('matches').innerHTML='<div class="empty">قد تكون خدمة البيانات متوقفة مؤقتاً أو تحتاج إلى السماح باتصال الموقع بها. حاول التحديث بعد قليل.</div>';
-  }finally{$('refresh').disabled=false}
+ $('refresh').disabled=true;
+ $('status').textContent='جاري تحميل المباريات...';
+ $('matches').innerHTML='';
+
+ try{
+  const response=await fetch(API_URL,{cache:'no-store'});
+  if(!response.ok){
+   throw new Error(`الخدمة أعادت رمز ${response.status}`);
+  }
+
+  const data=await response.json();
+  render(data);
+
+  $('updated').textContent='آخر تحديث: '+
+   new Intl.DateTimeFormat('ar-JO',{
+    hour:'2-digit',minute:'2-digit',
+    timeZone:'Asia/Amman'
+   }).format(new Date());
+
+ }catch(error){
+  $('status').textContent='تعذر تحميل المباريات: '+error.message;
+  $('matches').innerHTML=
+   '<div class="empty">تعذر تحميل المباريات حالياً. حاول التحديث بعد قليل.</div>';
+ }finally{
+  $('refresh').disabled=false;
+ }
 }
+
+$('today').textContent=new Intl.DateTimeFormat('ar-JO',{
+ dateStyle:'full',timeZone:'Asia/Amman'
+}).format(new Date());
+
 $('refresh').addEventListener('click',load);
 load();
 setInterval(load,5*60*1000);
