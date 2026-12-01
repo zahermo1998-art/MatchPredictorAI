@@ -83,6 +83,58 @@ async function refreshDaily() {
   return dailyCache;
 }
 
+const teamStatsCache = new Map();
+
+async function getTeamStats(teamId) {
+  if (!teamId) return null;
+
+  const cached = teamStatsCache.get(teamId);
+
+  if (cached && Date.now() - cached.time < 6 * 60 * 60 * 1000) {
+    return cached.data;
+  }
+
+  const dateTo = new Date();
+  const dateFrom = new Date();
+  dateFrom.setDate(dateFrom.getDate() - 365);
+
+  const formatDate = date =>
+    date.toISOString().slice(0, 10);
+
+  const response = await axios.get(
+    `${API_BASE}/teams/${teamId}/matches`,
+    {
+      params: {
+        dateFrom: formatDate(dateFrom),
+        dateTo: formatDate(dateTo),
+        status: 'FINISHED',
+        limit: 100
+      },
+      headers: {
+        'X-Auth-Token': API_KEY
+      },
+      timeout: 20000
+    }
+  );
+
+  const matches = (response.data.matches || [])
+    .filter(match => match.status === 'FINISHED')
+    .sort((a, b) =>
+      new Date(b.utcDate) - new Date(a.utcDate)
+    )
+    .slice(0, 10);
+
+  const data = {
+    matches
+  };
+
+  teamStatsCache.set(teamId, {
+    time: Date.now(),
+    data
+  });
+
+  return data;
+}
 app.get('/health', (_req, res) => {
   res.json({
     ok: true,
