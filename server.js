@@ -1395,8 +1395,6 @@ predictions.push({
           2
         ),
 
-        calibration: calculateCalibration(predictions),
-
         accuracyDifferencePercentagePoints: roundNumber(
           resultAccuracy - baselineAccuracy,
           2
@@ -1431,6 +1429,8 @@ predictions.push({
           )
         }
       },
+
+      calibration: calculateCalibration(predictions),
 
       interpretation: {
         calibrated: false,
