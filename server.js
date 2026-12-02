@@ -1,4 +1,3 @@
-
 const express = require('express');
 const cors = require('cors');
 const axios = require('axios');
@@ -291,8 +290,6 @@ function calculateConfidenceThresholds(predictions) {
     };
   });
 }
-
-
 // ==================================================
 // جلب المسابقات
 // ==================================================
@@ -544,6 +541,7 @@ async function refreshDaily(force = false) {
         ...apiConfig()
       }
     );
+        );
 
     const rawMatches = response.data.matches || [];
 
@@ -793,7 +791,7 @@ function poissonProbability(lambda, goals) {
 
 function classifyRisk(probability) {
   if (probability >= 0.75) return 'منخفضة نسبياً';
-  if (probability >= 0.60) return 'متوسطة';
+    if (probability >= 0.60) return 'متوسطة';
   return 'مرتفعة';
 }
 
@@ -1043,33 +1041,7 @@ app.get('/api/daily', async (_req, res) => {
 
     res.status(dailyCache.updatedAt ? 200 : 503).json({
       ...dailyCache,
-      warning: getApiError(error),
-      usingLastSuccessfulData: Boolean(dailyCache.updatedAt)
-    });
-  }
-});
-
-// ==================================================
-// المسابقات
-// ==================================================
-
-app.get('/api/competitions', async (_req, res) => {
-  try {
-    const competitions = await getAvailableCompetitions(true);
-
-    res.json({
-      count: competitions.length,
-      updatedAt: competitionsCache.updatedAt,
-      competitions
-    });
-  } catch (error) {
-    res.status(503).json({
-      error: getApiError(error)
-    });
-  }
-});
-
-// ==================================================
+      // ==================================================
 
 
 // ==================================================
@@ -1293,7 +1265,7 @@ app.get('/api/backtest', async (req, res) => {
           }
 
           if (baselinePredictedResult === actualResult) {
-            correctBaselineResults++;
+                        correctBaselineResults++;
           }
 
           // Brier Score للنموذج والتوقع المرجعي
@@ -1344,7 +1316,7 @@ app.get('/api/backtest', async (req, res) => {
 
           tested++;
 
-         
+
 predictions.push({
   matchId: match.id,
   date: match.utcDate,
@@ -1543,7 +1515,7 @@ app.get('/api/backtest/multi-season', async (req, res) => {
     )];
 
     if (!/^[A-Z0-9]{2,5}$/.test(competition)) {
-      return res.status(400).json({
+            return res.status(400).json({
         ok: false,
         error: 'رمز المسابقة غير صحيح'
       });
@@ -1674,7 +1646,7 @@ const aggregateCalibration = totalCalibrationPredictions > 0
       reason: 'لا توجد بيانات معايرة كافية'
     };
 
-    
+
 const confidencePerformance = [];
 
 const availableConfidenceSeasons = seasonResults.filter(item =>
@@ -1729,7 +1701,7 @@ if (availableConfidenceSeasons.length > 0) {
     });
   }
 }
-    
+
 
 const confidenceThresholds = [];
 const confidenceThresholdStability = [];
@@ -1794,6 +1766,7 @@ for (const threshold of thresholdValues) {
   const maxAccuracy = seasonalAccuracies.length
     ? Math.max(...seasonalAccuracies)
     : null;
+      : null;
 
   confidenceThresholdStability.push({
     threshold,
@@ -1968,7 +1941,7 @@ app.get('/api/backtest/out-of-sample', async (req, res) => {
       });
     }
 
-    
+
 // ==================================================
 // معايرة احتمالات الفوز والتعادل والخسارة
 // التعلم من التدريب فقط ثم الاختبار على فترة مستقلة
@@ -2043,8 +2016,7 @@ app.get('/api/backtest/out-of-sample', async (req, res) => {
 
       return teamHistory.get(key);
     }
-
-    function addDay(dayMatches) {
+        function addDay(dayMatches) {
       for (const match of dayMatches) {
         const homeHistory = getHistory(match.homeTeam.id);
         const awayHistory = getHistory(match.awayTeam.id);
@@ -2293,7 +2265,7 @@ app.get('/api/backtest/out-of-sample', async (req, res) => {
         },
         rawPrediction: names[rawIndex],
         calibratedPrediction: names[calibratedIndex],
-        rawCorrect: rawIndex === item.actual,
+                rawCorrect: rawIndex === item.actual,
         calibratedCorrect: calibratedIndex === item.actual
       };
     });
@@ -2542,8 +2514,7 @@ app.get('/api/backtest/out-of-sample', async (req, res) => {
           draw: analysis.markets.result.draw / 100,
           awayWin: analysis.markets.result.awayWin / 100
         };
-
-        const predictedResult = Object.entries(probabilities)
+                const predictedResult = Object.entries(probabilities)
           .sort((a, b) => b[1] - a[1])[0][0];
 
         const baselineResult = Object.entries(baseline)
@@ -2793,7 +2764,7 @@ app.get('/api/analyze/:matchId', async (req, res) => {
     const homeStats = calculateTeamPerformance(
       homeData.matches,
       homeId
-    );
+          );
 
     const awayStats = calculateTeamPerformance(
       awayData.matches,
