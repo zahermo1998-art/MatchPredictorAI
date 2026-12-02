@@ -261,6 +261,38 @@ function calculateCalibration(predictions) {
   };
 }
 
+
+function calculateConfidenceThresholds(predictions) {
+  const thresholds = [0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70];
+
+  return thresholds.map(threshold => {
+    const eligible = predictions.filter(item =>
+      Number.isFinite(item.predictedConfidence) &&
+      typeof item.confidenceCorrect === 'boolean' &&
+      item.predictedConfidence >= threshold
+    );
+
+    const matches = eligible.length;
+
+    const correct = eligible.filter(
+      item => item.confidenceCorrect
+    ).length;
+
+    return {
+      threshold: roundNumber(threshold * 100, 0),
+      matches,
+      correct,
+      accuracy: matches > 0
+        ? roundNumber((correct / matches) * 100, 2)
+        : null,
+      coverage: predictions.length > 0
+        ? roundNumber((matches / predictions.length) * 100, 2)
+        : 0
+    };
+  });
+}
+
+
 // ==================================================
 // جلب المسابقات
 // ==================================================
