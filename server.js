@@ -143,12 +143,14 @@ function roundNumber(value, digits = 2) {
 
 function calculateCalibration(predictions) {
   const bins = [
-    { min: 0.5, max: 0.6, label: '50-60%' },
-    { min: 0.6, max: 0.7, label: '60-70%' },
-    { min: 0.7, max: 0.8, label: '70-80%' },
-    { min: 0.8, max: 0.9, label: '80-90%' },
-    { min: 0.9, max: 1.001, label: '90-100%' }
-  ];
+  { min: 0.3, max: 0.4, label: '30-40%' },
+  { min: 0.4, max: 0.5, label: '40-50%' },
+  { min: 0.5, max: 0.6, label: '50-60%' },
+  { min: 0.6, max: 0.7, label: '60-70%' },
+  { min: 0.7, max: 0.8, label: '70-80%' },
+  { min: 0.8, max: 0.9, label: '80-90%' },
+  { min: 0.9, max: 1.001, label: '90-100%' }
+];
 
   const valid = predictions.filter(item =>
     Number.isFinite(item.predictedConfidence) &&
