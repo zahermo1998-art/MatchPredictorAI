@@ -1711,6 +1711,39 @@ if (availableConfidenceSeasons.length > 0) {
     });
   }
 }
+    
+const confidenceThresholds = [];
+
+const thresholdValues = [40, 45, 50, 55, 60, 65, 70];
+
+for (const threshold of thresholdValues) {
+  const matchingResults = seasonResults
+    .flatMap(item => item.confidenceThresholds || [])
+    .filter(item => item.threshold === threshold);
+
+  const matches = matchingResults.reduce(
+    (sum, item) => sum + item.matches,
+    0
+  );
+
+  const correct = matchingResults.reduce(
+    (sum, item) => sum + item.correct,
+    0
+  );
+
+  confidenceThresholds.push({
+    threshold,
+    matches,
+    correct,
+    accuracy: matches > 0
+      ? roundNumber((correct / matches) * 100, 2)
+      : null,
+    coverage: totalTested > 0
+      ? roundNumber((matches / totalTested) * 100, 2)
+      : 0
+  });
+}
+
 
 
     const aggregate = {
