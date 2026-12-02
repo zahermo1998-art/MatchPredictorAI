@@ -199,8 +199,7 @@ function normalizeMatch(match) {
       }
     },
     goals: {
-      home: match.score?.fullTime?.home ?? null,
-      away: match.score?.fullTime?.away ?? null
+      scores: match.score || {},
     },
     prediction: null
   };
