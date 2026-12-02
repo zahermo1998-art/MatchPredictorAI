@@ -100,6 +100,7 @@ let competitionsCache = {
 
 let refreshPromise = null;
 const teamStatsCache = new Map();
+const backtestCache = new Map();
 
 // ==================================================
 // أدوات مساعدة
@@ -899,6 +900,358 @@ app.get('/api/competitions', async (_req, res) => {
 });
 
 // ==================================================
+
+// ==================================================
+// الاختبار التاريخي للنموذج
+// ==================================================
+
+app.get('/api/backtest', async (req, res) => {
+  try {
+    requireApiKey();
+
+    const competitionCode = String(req.query.competition || 'PL')
+      .trim()
+      .toUpperCase();
+
+    const season = String(
+      req.query.season || new Date().getUTCFullYear()
+    ).trim();
+
+    if (!/^[A-Z0-9]{2,5}$/.test(competitionCode)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'رمز المسابقة غير صحيح'
+      });
+    }
+
+    if (!/^\d{4}$/.test(season)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'السنة غير صحيحة، استخدم صيغة مثل 2026'
+      });
+    }
+
+    const competitions = await getAvailableCompetitions();
+
+    const selectedCompetition = competitions.find(
+      item => item.code === competitionCode
+    );
+
+    if (!selectedCompetition) {
+      return res.status(400).json({
+        ok: false,
+        error: 'المسابقة غير متاحة ضمن صلاحيات حساب المصدر',
+        availableCompetitions: competitions.map(item => item.code)
+      });
+    }
+
+    const cacheKey = `${competitionCode}-${season}`;
+    const cached = backtestCache.get(cacheKey);
+
+    if (cached && Date.now() - cached.time < 6 * 60 * 60 * 1000) {
+      return res.json({
+        ...cached.data,
+        cached: true
+      });
+    }
+
+    // طلب واحد فقط لجلب مباريات المسابقة والموسم
+    const response = await axios.get(
+      `${API_BASE}/competitions/${competitionCode}/matches`,
+      {
+        params: {
+          season,
+          status: 'FINISHED',
+          limit: 500
+        },
+        ...apiConfig()
+      }
+    );
+
+    const matches = (response.data.matches || [])
+      .filter(match =>
+        match.status === 'FINISHED' &&
+        match.utcDate &&
+        match.homeTeam?.id &&
+        match.awayTeam?.id &&
+        match.score?.fullTime?.home != null &&
+        match.score?.fullTime?.away != null
+      )
+      .sort((a, b) =>
+        new Date(a.utcDate) - new Date(b.utcDate)
+      );
+
+    if (!matches.length) {
+      return res.status(422).json({
+        ok: false,
+        error: 'لم يعثر المصدر على مباريات مكتملة لهذا الموسم',
+        competition: selectedCompetition.name,
+        season,
+        explanation: 'قد لا تكون بيانات الموسم متاحة ضمن الخطة الحالية'
+      });
+    }
+
+    // سجل مستقل لكل فريق، ويحتوي فقط على مبارياته السابقة
+    const teamHistory = new Map();
+
+    function getHistory(teamId) {
+      const key = String(teamId);
+
+      if (!teamHistory.has(key)) {
+        teamHistory.set(key, []);
+      }
+
+      return teamHistory.get(key);
+    }
+
+    let tested = 0;
+    let skipped = 0;
+
+    let correctResults = 0;
+    let correctOver25 = 0;
+    let correctBTTS = 0;
+
+    let brierTotal = 0;
+    let homeGoalsError = 0;
+    let awayGoalsError = 0;
+
+    const predictions = [];
+
+    // معالجة المباريات حسب وقت بدايتها.
+    // المباريات ذات وقت البداية نفسه لا ترى نتائج بعضها.
+    let index = 0;
+
+    while (index < matches.length) {
+      const kickoff = matches[index].utcDate;
+      const sameTimeMatches = [];
+
+      while (
+        index < matches.length &&
+        matches[index].utcDate === kickoff
+      ) {
+        sameTimeMatches.push(matches[index]);
+        index++;
+      }
+
+      const updates = [];
+
+      for (const match of sameTimeMatches) {
+        const homeId = match.homeTeam.id;
+        const awayId = match.awayTeam.id;
+
+        const homePrevious = getHistory(homeId);
+        const awayPrevious = getHistory(awayId);
+
+        const homeStats = calculateTeamPerformance(
+          homePrevious.slice(0, HISTORY_MATCHES),
+          homeId
+        );
+
+        const awayStats = calculateTeamPerformance(
+          awayPrevious.slice(0, HISTORY_MATCHES),
+          awayId
+        );
+
+        if (homeStats && awayStats) {
+          const analysis = calculateMatchMarkets(
+            homeStats,
+            awayStats
+          );
+
+          const actualHome = match.score.fullTime.home;
+          const actualAway = match.score.fullTime.away;
+
+          const actualResult = actualHome > actualAway
+            ? 'homeWin'
+            : actualHome === actualAway
+              ? 'draw'
+              : 'awayWin';
+
+          const probabilities = {
+            homeWin: analysis.markets.result.homeWin / 100,
+            draw: analysis.markets.result.draw / 100,
+            awayWin: analysis.markets.result.awayWin / 100
+          };
+
+          const predictedResult = Object.entries(probabilities)
+            .sort((a, b) => b[1] - a[1])[0][0];
+
+          if (predictedResult === actualResult) {
+            correctResults++;
+          }
+
+          // Brier Score متعدد النتائج؛ الأقل أفضل
+          for (const outcome of [
+            'homeWin',
+            'draw',
+            'awayWin'
+          ]) {
+            const actual = outcome === actualResult ? 1 : 0;
+            brierTotal += Math.pow(
+              probabilities[outcome] - actual,
+              2
+            );
+          }
+
+          const actualOver25 = actualHome + actualAway > 2;
+          const predictedOver25 =
+            analysis.markets.totals.over25 >= 50;
+
+          if (actualOver25 === predictedOver25) {
+            correctOver25++;
+          }
+
+          const actualBTTS = actualHome > 0 && actualAway > 0;
+          const predictedBTTS =
+            analysis.markets.bothTeamsToScore.yes >= 50;
+
+          if (actualBTTS === predictedBTTS) {
+            correctBTTS++;
+          }
+
+          homeGoalsError += Math.abs(
+            analysis.expectedGoals.home - actualHome
+          );
+
+          awayGoalsError += Math.abs(
+            analysis.expectedGoals.away - actualAway
+          );
+
+          tested++;
+
+          predictions.push({
+            matchId: match.id,
+            date: match.utcDate,
+            home: match.homeTeam.name,
+            away: match.awayTeam.name,
+            actualScore: `${actualHome}-${actualAway}`,
+            predictedResult,
+            actualResult,
+            correct: predictedResult === actualResult
+          });
+        } else {
+          skipped++;
+        }
+
+        // لا نضيف المباراة للسجل إلا بعد حساب توقعها
+        updates.push(match);
+      }
+
+      // تحديث سجلات الفرق بعد انتهاء معالجة مجموعة التوقيت
+      for (const match of updates) {
+        const homeHistory = getHistory(match.homeTeam.id);
+        const awayHistory = getHistory(match.awayTeam.id);
+
+        homeHistory.unshift(match);
+        awayHistory.unshift(match);
+
+        if (homeHistory.length > HISTORY_MATCHES) {
+          homeHistory.length = HISTORY_MATCHES;
+        }
+
+        if (awayHistory.length > HISTORY_MATCHES) {
+          awayHistory.length = HISTORY_MATCHES;
+        }
+      }
+    }
+
+    if (!tested) {
+      return res.status(422).json({
+        ok: false,
+        error: 'عدد المباريات السابقة غير كافٍ لاختبار النموذج',
+        matchesAvailable: matches.length,
+        skipped
+      });
+    }
+
+    const result = {
+      ok: true,
+      type: 'historical-backtest',
+      competition: {
+        name: selectedCompetition.name,
+        code: competitionCode
+      },
+      season,
+      generatedAt: new Date().toISOString(),
+
+      methodology: {
+        name: 'Chronological Walk-Forward',
+        historyMatches: HISTORY_MATCHES,
+        minimumHistoryMatches: MINIMUM_HISTORY_MATCHES,
+        futureDataLeakage: false,
+        sameKickoffMatchesProcessedTogether: true,
+        scope: 'مباريات المسابقة المحددة فقط',
+        warning: 'هذا اختبار أولي داخل المسابقة، وليس مطابقة كاملة لبيانات التحليل المباشر الذي يستخدم مباريات الفريق من مسابقات مختلفة'
+      },
+
+      sample: {
+        availableFinishedMatches: matches.length,
+        testedMatches: tested,
+        skippedMatches: skipped
+      },
+
+      metrics: {
+        resultAccuracy: roundNumber(
+          (correctResults / tested) * 100,
+          2
+        ),
+        over25Accuracy: roundNumber(
+          (correctOver25 / tested) * 100,
+          2
+        ),
+        bttsAccuracy: roundNumber(
+          (correctBTTS / tested) * 100,
+          2
+        ),
+        brierScore: roundNumber(
+          brierTotal / tested,
+          4
+        ),
+        meanAbsoluteErrorGoals: {
+          home: roundNumber(homeGoalsError / tested, 3),
+          away: roundNumber(awayGoalsError / tested, 3),
+          combined: roundNumber(
+            (homeGoalsError + awayGoalsError) / (tested * 2),
+            3
+          )
+        }
+      },
+
+      interpretation: {
+        calibrated: false,
+        note: 'النتائج تقيس أداء النموذج على العينة المختبرة فقط، ولا تثبت دقته المستقبلية'
+      },
+
+      predictions
+    };
+
+    backtestCache.set(cacheKey, {
+      time: Date.now(),
+      data: result
+    });
+
+    return res.json({
+      ...result,
+      cached: false
+    });
+
+  } catch (error) {
+    console.error('Backtest error:', getApiError(error));
+
+    const status = error.response?.status;
+
+    return res.status(status === 429 ? 429 : 503).json({
+      ok: false,
+      error: status === 403
+        ? 'المصدر لا يسمح بالوصول إلى بيانات هذا الموسم ضمن صلاحيات الحساب'
+        : status === 429
+          ? 'تم بلوغ حد الطلبات، انتظر قليلاً ثم أعد المحاولة'
+          : getApiError(error),
+      sourceStatus: status || null
+    });
+  }
+});
+
 // تحليل مباراة
 // ==================================================
 
