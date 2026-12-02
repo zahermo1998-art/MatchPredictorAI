@@ -1808,6 +1808,7 @@ for (const threshold of thresholdValues) {
       },
 
       aggregate,
+      confidenceThresholds,
       seasons: seasonResults,
       failedSeasons,
 
