@@ -2964,6 +2964,226 @@ app.post('/api/refresh', async (_req, res) => {
 });
 
 // ==================================================
+// اختبار المعايرة عبر عدة مواسم
+// ==================================================
+
+app.get('/api/backtest/multi-season-calibration', async (req, res) => {
+  try {
+    requireApiKey();
+
+    const competition = String(req.query.competition || 'PL')
+      .trim()
+      .toUpperCase();
+
+    const seasons = String(req.query.seasons || '2023,2024,2025,2026')
+      .split(',')
+      .map(season => season.trim());
+
+    if (!/^[A-Z0-9]{2,5}$/.test(competition)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'رمز المسابقة غير صحيح'
+      });
+    }
+
+    if (
+      !seasons.length ||
+      seasons.some(season => !/^\d{4}$/.test(season)) ||
+      new Set(seasons).size !== seasons.length
+    ) {
+      return res.status(400).json({
+        ok: false,
+        error: 'قائمة المواسم غير صحيحة أو تحتوي على تكرار'
+      });
+    }
+
+    const results = [];
+    const errors = [];
+
+    for (const season of seasons) {
+      try {
+        const response = await axios.get(
+          `http://127.0.0.1:${PORT}/api/backtest/calibration`,
+          {
+            params: {
+              competition,
+              season
+            },
+            timeout: 120000
+          }
+        );
+
+        const data = response.data;
+
+        if (!data.ok || !data.comparison) {
+          throw new Error(data.error || 'نتيجة المعايرة غير مكتملة');
+        }
+
+        const raw = data.comparison.raw;
+        const calibrated = data.comparison.calibrated;
+
+        results.push({
+          season,
+
+          trainingMatches: data.split.trainingMatches,
+          trainingPredictions: data.split.trainingPredictions,
+
+          testingMatches: data.split.testingMatches,
+          testedPredictions: data.split.testedPredictions,
+
+          temperature: data.calibration.temperature,
+
+          raw: {
+            accuracy: raw.accuracy,
+            brierScore: raw.brierScore,
+            logLoss: raw.logLoss
+          },
+
+          calibrated: {
+            accuracy: calibrated.accuracy,
+            brierScore: calibrated.brierScore,
+            logLoss: calibrated.logLoss
+          },
+
+          improvement: {
+            accuracy: roundNumber(
+              calibrated.accuracy - raw.accuracy,
+              2
+            ),
+
+            brierScore: roundNumber(
+              raw.brierScore - calibrated.brierScore,
+              4
+            ),
+
+            logLoss: roundNumber(
+              raw.logLoss - calibrated.logLoss,
+              4
+            )
+          }
+        });
+
+      } catch (error) {
+        errors.push({
+          season,
+          error: getApiError(error)
+        });
+      }
+    }
+
+    if (!results.length) {
+      return res.status(422).json({
+        ok: false,
+        error: 'فشل اختبار جميع المواسم',
+        errors
+      });
+    }
+
+    // تجميع موزون بعدد توقعات الاختبار
+    const totalTestedMatches = results.reduce(
+      (sum, item) => sum + item.testedPredictions,
+      0
+    );
+
+    function weightedAverage(selector, digits = 4) {
+      const total = results.reduce(
+        (sum, item) =>
+          sum + selector(item) * item.testedPredictions,
+        0
+      );
+
+      return roundNumber(
+        total / totalTestedMatches,
+        digits
+      );
+    }
+
+    const aggregate = {
+      testedMatches: totalTestedMatches,
+
+      raw: {
+        accuracy: weightedAverage(item => item.raw.accuracy, 2),
+        brierScore: weightedAverage(item => item.raw.brierScore),
+        logLoss: weightedAverage(item => item.raw.logLoss)
+      },
+
+      calibrated: {
+        accuracy: weightedAverage(item => item.calibrated.accuracy, 2),
+        brierScore: weightedAverage(item => item.calibrated.brierScore),
+        logLoss: weightedAverage(item => item.calibrated.logLoss)
+      },
+
+      improvement: {
+        accuracy: weightedAverage(
+          item => item.calibrated.accuracy - item.raw.accuracy,
+          2
+        ),
+
+        brierScore: weightedAverage(
+          item => item.raw.brierScore - item.calibrated.brierScore
+        ),
+
+        logLoss: weightedAverage(
+          item => item.raw.logLoss - item.calibrated.logLoss
+        )
+      },
+
+      weightedAverageTemperature: weightedAverage(
+        item => item.temperature,
+        2
+      )
+    };
+
+    const improved =
+      aggregate.improvement.brierScore > 0 &&
+      aggregate.improvement.logLoss > 0;
+
+    return res.json({
+      ok: true,
+      type: 'multi-season-probability-calibration-backtest',
+
+      competition,
+      requestedSeasons: seasons,
+      successfulSeasons: results.length,
+      failedSeasonsCount: errors.length,
+
+      generatedAt: new Date().toISOString(),
+
+      aggregation: {
+        method: 'Weighted average by tested predictions',
+        totalTestedMatches
+      },
+
+      aggregate,
+
+      conclusion: {
+        calibrationImproved: improved,
+        productionModelChanged: false,
+        testDataUsedForTraining: false,
+        note: improved
+          ? 'المعايرة حسّنت مقياسي Brier وLogLoss في التجميع العام، ويجب إجراء تقييم إضافي قبل اعتمادها.'
+          : 'لم تثبت المعايرة تحسناً متزامناً في مقياسي Brier وLogLoss عبر التجميع العام، ولا ينصح بتفعيلها في الإنتاج.'
+      },
+
+      seasons: results,
+      errors
+    });
+
+  } catch (error) {
+    console.error(
+      'Multi-season calibration error:',
+      getApiError(error)
+    );
+
+    return res.status(503).json({
+      ok: false,
+      error: getApiError(error)
+    });
+  }
+});
+
+
+// ==================================================
 // التحديث التلقائي
 // ==================================================
 
