@@ -1974,22 +1974,7 @@ app.get('/api/backtest/out-of-sample', async (req, res) => {
 // التعلم من التدريب فقط ثم الاختبار على فترة مستقلة
 // ==================================================
 
-app.get('/api/backtest/calibration', async (req, res) => {
-  try {
-    requireApiKey();
 
-    const competition = String(req.query.competition || 'PL')
-      .trim()
-      .toUpperCase();
-
-    const season = String(req.query.season || '2026').trim();
-
-    if (!/^[A-Z0-9]{2,5}$/.test(competition) || !/^\d{4}$/.test(season)) {
-      return res.status(400).json({
-        ok: false,
-        error: 'رمز المسابقة أو الموسم غير صحيح'
-      });
-    }
 
     const response = await axios.get(
       `${API_BASE}/competitions/${competition}/matches`,
@@ -2744,6 +2729,23 @@ app.get('/api/backtest/calibration', async (req, res) => {
     });
   }
 });
+
+app.get('/api/backtest/calibration', async (req, res) => {
+  try {
+    requireApiKey();
+
+    const competition = String(req.query.competition || 'PL')
+      .trim()
+      .toUpperCase();
+
+    const season = String(req.query.season || '2026').trim();
+
+    if (!/^[A-Z0-9]{2,5}$/.test(competition) || !/^\d{4}$/.test(season)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'رمز المسابقة أو الموسم غير صحيح'
+      });
+    }
 
 
 // تحليل مباراة
