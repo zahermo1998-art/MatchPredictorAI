@@ -901,8 +901,9 @@ app.get('/api/competitions', async (_req, res) => {
 
 // ==================================================
 
+
 // ==================================================
-// الاختبار التاريخي للنموذج
+// الاختبار التاريخي للنموذج - إصدار محسّن
 // ==================================================
 
 app.get('/api/backtest', async (req, res) => {
@@ -955,7 +956,6 @@ app.get('/api/backtest', async (req, res) => {
       });
     }
 
-    // طلب واحد فقط لجلب مباريات المسابقة والموسم
     const response = await axios.get(
       `${API_BASE}/competitions/${competitionCode}/matches`,
       {
@@ -991,8 +991,11 @@ app.get('/api/backtest', async (req, res) => {
       });
     }
 
-    // سجل مستقل لكل فريق، ويحتوي فقط على مبارياته السابقة
+    // سجل مباريات كل فريق السابقة فقط
     const teamHistory = new Map();
+
+    // سجل نتائج الدوري السابقة لبناء التوقع المرجعي
+    const leagueHistory = [];
 
     function getHistory(teamId) {
       const key = String(teamId);
@@ -1004,38 +1007,73 @@ app.get('/api/backtest', async (req, res) => {
       return teamHistory.get(key);
     }
 
+    function getBaselineProbabilities() {
+      // توزيع ابتدائي متساوٍ لتجنب القسمة على صفر
+      const counts = {
+        homeWin: 1,
+        draw: 1,
+        awayWin: 1
+      };
+
+      for (const match of leagueHistory) {
+        const home = match.score.fullTime.home;
+        const away = match.score.fullTime.away;
+
+        if (home > away) counts.homeWin++;
+        else if (home === away) counts.draw++;
+        else counts.awayWin++;
+      }
+
+      const total =
+        counts.homeWin +
+        counts.draw +
+        counts.awayWin;
+
+      return {
+        homeWin: counts.homeWin / total,
+        draw: counts.draw / total,
+        awayWin: counts.awayWin / total
+      };
+    }
+
     let tested = 0;
     let skipped = 0;
 
     let correctResults = 0;
+    let correctBaselineResults = 0;
+
     let correctOver25 = 0;
     let correctBTTS = 0;
 
     let brierTotal = 0;
+    let baselineBrierTotal = 0;
+
     let homeGoalsError = 0;
     let awayGoalsError = 0;
 
     const predictions = [];
 
-    // معالجة المباريات حسب وقت بدايتها.
-    // المباريات ذات وقت البداية نفسه لا ترى نتائج بعضها.
+    // تجميع كل مباريات اليوم UTC معاً لمنع تسرب النتائج
     let index = 0;
 
     while (index < matches.length) {
-      const kickoff = matches[index].utcDate;
-      const sameTimeMatches = [];
+      const matchDay = matches[index].utcDate.slice(0, 10);
+      const sameDayMatches = [];
 
       while (
         index < matches.length &&
-        matches[index].utcDate === kickoff
+        matches[index].utcDate.slice(0, 10) === matchDay
       ) {
-        sameTimeMatches.push(matches[index]);
+        sameDayMatches.push(matches[index]);
         index++;
       }
 
+      // نحسب التوقع المرجعي اعتماداً على الأيام السابقة فقط
+      const baselineProbabilities = getBaselineProbabilities();
+
       const updates = [];
 
-      for (const match of sameTimeMatches) {
+      for (const match of sameDayMatches) {
         const homeId = match.homeTeam.id;
         const awayId = match.awayTeam.id;
 
@@ -1076,24 +1114,39 @@ app.get('/api/backtest', async (req, res) => {
           const predictedResult = Object.entries(probabilities)
             .sort((a, b) => b[1] - a[1])[0][0];
 
+          const baselinePredictedResult =
+            Object.entries(baselineProbabilities)
+              .sort((a, b) => b[1] - a[1])[0][0];
+
           if (predictedResult === actualResult) {
             correctResults++;
           }
 
-          // Brier Score متعدد النتائج؛ الأقل أفضل
+          if (baselinePredictedResult === actualResult) {
+            correctBaselineResults++;
+          }
+
+          // Brier Score للنموذج والتوقع المرجعي
           for (const outcome of [
             'homeWin',
             'draw',
             'awayWin'
           ]) {
             const actual = outcome === actualResult ? 1 : 0;
+
             brierTotal += Math.pow(
               probabilities[outcome] - actual,
+              2
+            );
+
+            baselineBrierTotal += Math.pow(
+              baselineProbabilities[outcome] - actual,
               2
             );
           }
 
           const actualOver25 = actualHome + actualAway > 2;
+
           const predictedOver25 =
             analysis.markets.totals.over25 >= 50;
 
@@ -1101,7 +1154,9 @@ app.get('/api/backtest', async (req, res) => {
             correctOver25++;
           }
 
-          const actualBTTS = actualHome > 0 && actualAway > 0;
+          const actualBTTS =
+            actualHome > 0 && actualAway > 0;
+
           const predictedBTTS =
             analysis.markets.bothTeamsToScore.yes >= 50;
 
@@ -1126,18 +1181,19 @@ app.get('/api/backtest', async (req, res) => {
             away: match.awayTeam.name,
             actualScore: `${actualHome}-${actualAway}`,
             predictedResult,
+            baselinePredictedResult,
             actualResult,
-            correct: predictedResult === actualResult
+            correct: predictedResult === actualResult,
+            baselineCorrect: baselinePredictedResult === actualResult
           });
         } else {
           skipped++;
         }
 
-        // لا نضيف المباراة للسجل إلا بعد حساب توقعها
         updates.push(match);
       }
 
-      // تحديث سجلات الفرق بعد انتهاء معالجة مجموعة التوقيت
+      // تحديث سجلات الفرق بعد معالجة جميع مباريات اليوم
       for (const match of updates) {
         const homeHistory = getHistory(match.homeTeam.id);
         const awayHistory = getHistory(match.awayTeam.id);
@@ -1152,6 +1208,8 @@ app.get('/api/backtest', async (req, res) => {
         if (awayHistory.length > HISTORY_MATCHES) {
           awayHistory.length = HISTORY_MATCHES;
         }
+
+        leagueHistory.push(match);
       }
     }
 
@@ -1164,6 +1222,10 @@ app.get('/api/backtest', async (req, res) => {
       });
     }
 
+    const resultAccuracy = (correctResults / tested) * 100;
+    const baselineAccuracy =
+      (correctBaselineResults / tested) * 100;
+
     const result = {
       ok: true,
       type: 'historical-backtest',
@@ -1175,13 +1237,14 @@ app.get('/api/backtest', async (req, res) => {
       generatedAt: new Date().toISOString(),
 
       methodology: {
-        name: 'Chronological Walk-Forward',
+        name: 'UTC Daily Walk-Forward',
         historyMatches: HISTORY_MATCHES,
         minimumHistoryMatches: MINIMUM_HISTORY_MATCHES,
-        futureDataLeakage: false,
-        sameKickoffMatchesProcessedTogether: true,
+        sameDayMatchesProcessedTogether: true,
+        sameDayLeakagePrevented: true,
+        baseline: 'Historical league outcome frequencies with additive smoothing',
         scope: 'مباريات المسابقة المحددة فقط',
-        warning: 'هذا اختبار أولي داخل المسابقة، وليس مطابقة كاملة لبيانات التحليل المباشر الذي يستخدم مباريات الفريق من مسابقات مختلفة'
+        warning: 'الاختبار يستخدم مباريات المسابقة المحددة فقط، بينما التحليل المباشر يستخدم آخر مباريات الفريق من مسابقات مختلفة؛ لذلك لا يمثل محاكاة كاملة للتحليل المباشر'
       },
 
       sample: {
@@ -1191,22 +1254,38 @@ app.get('/api/backtest', async (req, res) => {
       },
 
       metrics: {
-        resultAccuracy: roundNumber(
-          (correctResults / tested) * 100,
+        resultAccuracy: roundNumber(resultAccuracy, 2),
+
+        baselineAccuracy: roundNumber(
+          baselineAccuracy,
           2
         ),
+
+        accuracyDifferencePercentagePoints: roundNumber(
+          resultAccuracy - baselineAccuracy,
+          2
+        ),
+
         over25Accuracy: roundNumber(
           (correctOver25 / tested) * 100,
           2
         ),
+
         bttsAccuracy: roundNumber(
           (correctBTTS / tested) * 100,
           2
         ),
+
         brierScore: roundNumber(
           brierTotal / tested,
           4
         ),
+
+        baselineBrierScore: roundNumber(
+          baselineBrierTotal / tested,
+          4
+        ),
+
         meanAbsoluteErrorGoals: {
           home: roundNumber(homeGoalsError / tested, 3),
           away: roundNumber(awayGoalsError / tested, 3),
@@ -1219,7 +1298,7 @@ app.get('/api/backtest', async (req, res) => {
 
       interpretation: {
         calibrated: false,
-        note: 'النتائج تقيس أداء النموذج على العينة المختبرة فقط، ولا تثبت دقته المستقبلية'
+        note: 'مقارنة النموذج بالتوقع المرجعي تساعد على تقييم التحسن، لكنها لا تثبت الدقة المستقبلية أو المعايرة الإحصائية'
       },
 
       predictions
@@ -1251,6 +1330,7 @@ app.get('/api/backtest', async (req, res) => {
     });
   }
 });
+
 
 // تحليل مباراة
 // ==================================================
