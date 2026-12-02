@@ -1332,6 +1332,206 @@ app.get('/api/backtest', async (req, res) => {
 });
 
 
+// ==================================================
+// الاختبار التاريخي لعدة مواسم
+// ==================================================
+
+app.get('/api/backtest/multi-season', async (req, res) => {
+  try {
+    requireApiKey();
+
+    const competition = String(req.query.competition || 'PL')
+      .trim()
+      .toUpperCase();
+
+    const seasonsInput = String(
+      req.query.seasons || '2023,2024,2025,2026'
+    );
+
+    const seasons = [...new Set(
+      seasonsInput.split(',').map(item => item.trim())
+    )];
+
+    if (!/^[A-Z0-9]{2,5}$/.test(competition)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'رمز المسابقة غير صحيح'
+      });
+    }
+
+    if (
+      !seasons.length ||
+      seasons.length > 8 ||
+      seasons.some(season => !/^\d{4}$/.test(season))
+    ) {
+      return res.status(400).json({
+        ok: false,
+        error: 'أدخل من موسم واحد إلى 8 مواسم بصيغة السنوات، مثال: 2023,2024,2025,2026'
+      });
+    }
+
+    const seasonResults = [];
+    const failedSeasons = [];
+
+    // اختبار المواسم بالتتابع لتجنب الضغط على المصدر
+    for (const season of seasons) {
+      try {
+        const response = await axios.get(
+          `http://127.0.0.1:${PORT}/api/backtest`,
+          {
+            params: {
+              competition,
+              season
+            },
+            timeout: 120000
+          }
+        );
+
+        const data = response.data;
+
+        if (!data?.ok || !data?.sample?.testedMatches) {
+          failedSeasons.push({
+            season,
+            error: data?.error || 'لم تتوفر نتائج كافية'
+          });
+          continue;
+        }
+
+        seasonResults.push({
+          season,
+          sample: data.sample,
+          metrics: data.metrics,
+          cached: Boolean(data.cached)
+        });
+
+      } catch (error) {
+        failedSeasons.push({
+          season,
+          error:
+            error.response?.data?.error ||
+            error.message ||
+            'تعذر اختبار الموسم'
+        });
+      }
+    }
+
+    if (!seasonResults.length) {
+      return res.status(422).json({
+        ok: false,
+        error: 'لم ينجح اختبار أي موسم',
+        competition,
+        requestedSeasons: seasons,
+        failedSeasons
+      });
+    }
+
+    // حساب المتوسطات الموزونة حسب عدد المباريات المختبرة
+    const totalTested = seasonResults.reduce(
+      (sum, item) => sum + item.sample.testedMatches,
+      0
+    );
+
+    const weightedAverage = metric =>
+      seasonResults.reduce(
+        (sum, item) =>
+          sum +
+          item.metrics[metric] *
+          item.sample.testedMatches,
+        0
+      ) / totalTested;
+
+    const weightedGoalError = key =>
+      seasonResults.reduce(
+        (sum, item) =>
+          sum +
+          item.metrics.meanAbsoluteErrorGoals[key] *
+          item.sample.testedMatches,
+        0
+      ) / totalTested;
+
+    const aggregate = {
+      testedMatches: totalTested,
+
+      resultAccuracy: roundNumber(
+        weightedAverage('resultAccuracy'),
+        2
+      ),
+
+      baselineAccuracy: roundNumber(
+        weightedAverage('baselineAccuracy'),
+        2
+      ),
+
+      accuracyDifferencePercentagePoints: roundNumber(
+        weightedAverage('accuracyDifferencePercentagePoints'),
+        2
+      ),
+
+      over25Accuracy: roundNumber(
+        weightedAverage('over25Accuracy'),
+        2
+      ),
+
+      bttsAccuracy: roundNumber(
+        weightedAverage('bttsAccuracy'),
+        2
+      ),
+
+      brierScore: roundNumber(
+        weightedAverage('brierScore'),
+        4
+      ),
+
+      baselineBrierScore: roundNumber(
+        weightedAverage('baselineBrierScore'),
+        4
+      ),
+
+      meanAbsoluteErrorGoals: {
+        home: roundNumber(weightedGoalError('home'), 3),
+        away: roundNumber(weightedGoalError('away'), 3),
+        combined: roundNumber(weightedGoalError('combined'), 3)
+      }
+    };
+
+    return res.json({
+      ok: true,
+      type: 'multi-season-historical-backtest',
+      competition,
+      requestedSeasons: seasons,
+      successfulSeasons: seasonResults.length,
+      failedSeasonsCount: failedSeasons.length,
+      generatedAt: new Date().toISOString(),
+
+      aggregation: {
+        method: 'Weighted average by tested matches',
+        totalTestedMatches: totalTested
+      },
+
+      aggregate,
+      seasons: seasonResults,
+      failedSeasons,
+
+      interpretation: {
+        lowerBrierScoreIsBetter: true,
+        calibrated: false,
+        note: 'المتوسط الإجمالي موزون بعدد المباريات المختبرة في كل موسم. الاختبار تاريخي ومقيد ببيانات المسابقة المحددة، ولا يمثل محاكاة كاملة للتحليل المباشر.'
+      }
+    });
+
+  } catch (error) {
+    console.error(
+      'Multi-season backtest error:',
+      getApiError(error)
+    );
+
+    return res.status(503).json({
+      ok: false,
+      error: getApiError(error)
+    });
+  }
+});
+
 // تحليل مباراة
 // ==================================================
 
