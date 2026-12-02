@@ -1801,21 +1801,6 @@ for (const threshold of thresholdValues) {
 }
 
 
-  confidenceThresholds.push({
-    threshold,
-    matches,
-    correct,
-    accuracy: matches > 0
-      ? roundNumber((correct / matches) * 100, 2)
-      : null,
-    coverage: totalTested > 0
-      ? roundNumber((matches / totalTested) * 100, 2)
-      : 0
-  });
-}
-
-
-
     const aggregate = {
       testedMatches: totalTested,
       calibration: aggregateCalibration,
