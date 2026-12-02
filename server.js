@@ -2384,20 +2384,6 @@ app.get('/api/backtest/out-of-sample', async (req, res) => {
       predictions
     });
 
-  } catch (error) {
-    console.error(
-      'Calibration backtest error:',
-      getApiError(error)
-    );
-
-    return res.status(503).json({
-      ok: false,
-      error: getApiError(error),
-      sourceStatus: error.response?.status || null
-    });
-  }
-});
-
 
     // تقسيم زمني حسب أيام المباريات لمنع تسرب النتائج
     const matchDays = [];
@@ -2746,6 +2732,21 @@ app.get('/api/backtest/calibration', async (req, res) => {
         error: 'رمز المسابقة أو الموسم غير صحيح'
       });
     }
+
+     } catch (error) {
+    console.error(
+      'Calibration backtest error:',
+      getApiError(error)
+    );
+
+    return res.status(503).json({
+      ok: false,
+      error: getApiError(error),
+      sourceStatus: error.response?.status || null
+    });
+  }
+});
+
 
 
 // تحليل مباراة
