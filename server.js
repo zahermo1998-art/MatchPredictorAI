@@ -24,7 +24,10 @@ const DAILY_REFRESH_MINUTES = 15;
 const TEAM_CACHE_HOURS = 6;
 const PROVIDER = 'football-data.org';
 
-// الاتصال بقاعدة البيانات من الخادم فقط
+// ==================================================
+// الاتصال بقاعدة البيانات
+// ==================================================
+
 let supabase = null;
 
 if (process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY) {
@@ -42,6 +45,10 @@ if (process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY) {
   console.warn('Supabase غير مهيأ: سيتم تشغيل الموقع دون حفظ البيانات');
 }
 
+// ==================================================
+// المسابقات الاحتياطية
+// ==================================================
+
 const FALLBACK_COMPETITIONS = [
   { id: 2013, name: 'الدوري البرازيلي', code: 'BSA' },
   { id: 2016, name: 'دوري البطولة الإنجليزية', code: 'ELC' },
@@ -57,6 +64,10 @@ const FALLBACK_COMPETITIONS = [
   { id: 2014, name: 'الدوري الإسباني', code: 'PD' },
   { id: 2000, name: 'كأس العالم', code: 'WC' }
 ];
+
+// ==================================================
+// التخزين المؤقت
+// ==================================================
 
 let dailyCache = {
   updatedAt: null,
@@ -199,7 +210,8 @@ function normalizeMatch(match) {
       }
     },
     goals: {
-      scores: match.score || {},
+      home: match.score?.fullTime?.home ?? null,
+      away: match.score?.fullTime?.away ?? null
     },
     prediction: null
   };
@@ -505,9 +517,11 @@ function calculateTeamPerformance(matches, teamId) {
 
   for (const match of matches) {
     const isHome = match.homeTeam.id === teamId;
+
     const scored = isHome
       ? match.score.fullTime.home
       : match.score.fullTime.away;
+
     const conceded = isHome
       ? match.score.fullTime.away
       : match.score.fullTime.home;
