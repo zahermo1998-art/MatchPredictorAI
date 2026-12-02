@@ -1621,9 +1621,67 @@ const aggregateCalibration = totalCalibrationPredictions > 0
       reason: 'لا توجد بيانات معايرة كافية'
     };
 
+    
+const confidencePerformance = [];
+
+const availableConfidenceSeasons = seasonResults.filter(item =>
+  item.calibration &&
+  item.calibration.available === true &&
+  Array.isArray(item.calibration.confidenceBins)
+);
+
+if (availableConfidenceSeasons.length > 0) {
+  const binLabels = availableConfidenceSeasons[0]
+    .calibration.confidenceBins.map(bin => bin.range);
+
+  for (const label of binLabels) {
+    const matchingBins = availableConfidenceSeasons
+      .flatMap(item => item.calibration.confidenceBins)
+      .filter(bin => bin.range === label && bin.matches > 0);
+
+    const matches = matchingBins.reduce(
+      (sum, bin) => sum + bin.matches,
+      0
+    );
+
+    const averageConfidence = matches > 0
+      ? matchingBins.reduce(
+          (sum, bin) => sum + bin.averageConfidence * bin.matches,
+          0
+        ) / matches
+      : null;
+
+    const actualAccuracy = matches > 0
+      ? matchingBins.reduce(
+          (sum, bin) => sum + bin.actualAccuracy * bin.matches,
+          0
+        ) / matches
+      : null;
+
+    confidencePerformance.push({
+      range: label,
+      matches,
+      averageConfidence: averageConfidence === null
+        ? null
+        : roundNumber(averageConfidence, 2),
+      actualAccuracy: actualAccuracy === null
+        ? null
+        : roundNumber(actualAccuracy, 2),
+      calibrationError: averageConfidence === null
+        ? null
+        : roundNumber(
+            Math.abs(averageConfidence - actualAccuracy),
+            2
+          )
+    });
+  }
+}
+
+
     const aggregate = {
       testedMatches: totalTested,
       calibration: aggregateCalibration,
+      confidencePerformance,
 
       resultAccuracy: roundNumber(
         weightedAverage('resultAccuracy'),
