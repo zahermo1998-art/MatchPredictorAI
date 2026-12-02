@@ -1174,18 +1174,34 @@ app.get('/api/backtest', async (req, res) => {
 
           tested++;
 
-          predictions.push({
-            matchId: match.id,
-            date: match.utcDate,
-            home: match.homeTeam.name,
-            away: match.awayTeam.name,
-            actualScore: `${actualHome}-${actualAway}`,
-            predictedResult,
-            baselinePredictedResult,
-            actualResult,
-            correct: predictedResult === actualResult,
-            baselineCorrect: baselinePredictedResult === actualResult
-          });
+         
+predictions.push({
+  matchId: match.id,
+  date: match.utcDate,
+  home: match.homeTeam.name,
+  away: match.awayTeam.name,
+  actualScore: `${actualHome}-${actualAway}`,
+  predictedResult,
+  baselinePredictedResult,
+  actualResult,
+  correct: predictedResult === actualResult,
+  baselineCorrect: baselinePredictedResult === actualResult,
+
+  // بيانات قياس معايرة الثقة
+  predictedConfidence: roundNumber(
+    probabilities[predictedResult],
+    4
+  ),
+
+  confidenceCorrect: predictedResult === actualResult,
+
+  probabilities: {
+    homeWin: roundNumber(probabilities.homeWin, 4),
+    draw: roundNumber(probabilities.draw, 4),
+    awayWin: roundNumber(probabilities.awayWin, 4)
+  }
+});
+
         } else {
           skipped++;
         }
