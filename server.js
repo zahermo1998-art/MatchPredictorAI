@@ -967,19 +967,22 @@ app.get('/health', (_req, res) => {
   });
 });
 
+
 app.get('/api/db-status', async (_req, res) => {
   if (!supabase) {
     return res.status(503).json({
       ok: false,
       configured: false,
+      connected: false,
       message: 'إعدادات Supabase غير مكتملة'
     });
   }
 
   try {
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('competitions')
-      .select('id', { head: true, count: 'exact' });
+      .select('id')
+      .limit(1);
 
     if (error) throw error;
 
@@ -987,17 +990,32 @@ app.get('/api/db-status', async (_req, res) => {
       ok: true,
       configured: true,
       connected: true,
+      tableAccessible: true,
       message: 'الاتصال بقاعدة البيانات ناجح'
     });
+
   } catch (error) {
-    console.error('Database status error:', getApiError(error));
+    console.error('Supabase diagnostic:', {
+      name: error?.name,
+      message: error?.message,
+      code: error?.code,
+      details: error?.details,
+      hint: error?.hint,
+      status: error?.status
+    });
 
     return res.status(503).json({
       ok: false,
       configured: true,
       connected: false,
-      message: 'تعذر الاتصال بقاعدة البيانات',
-      error: getApiError(error)
+      error: {
+        name: error?.name || null,
+        message: error?.message || null,
+        code: error?.code || null,
+        details: error?.details || null,
+        hint: error?.hint || null,
+        status: error?.status || null
+      }
     });
   }
 });
