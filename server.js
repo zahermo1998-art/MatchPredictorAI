@@ -715,17 +715,18 @@ app.get('/api/db-status', async (_req, res) => {
     });
   } catch (error) {
     console.error('Database status error details:', {
-    message: error.message,
-    code: error.code,
-    details: error.details,
-    hint: error.hint
+  type: typeof error,
+  value: String(error),
+  json: JSON.stringify(
+    error,
+    Object.getOwnPropertyNames(Object(error))
+  ),
+  message: error?.message,
+  code: error?.code,
+  details: error?.details,
+  hint: error?.hint,
+  stack: error?.stack
 });
-    res.status(503).json({
-      ok: false,
-      configured: true,
-      connected: false,
-      message: 'تعذر الاتصال بقاعدة البيانات'
-    });
   }
 });
 
