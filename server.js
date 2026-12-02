@@ -1569,11 +1569,12 @@ app.get('/api/backtest/multi-season', async (req, res) => {
           continue;
         }
 
-      seasonResults.push({
+     seasonResults.push({
   season,
   sample: data.sample,
   metrics: data.metrics,
   calibration: data.calibration || null,
+  confidenceThresholds: data.confidenceThresholds || [],
   cached: Boolean(data.cached)
 });
 
