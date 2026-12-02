@@ -714,8 +714,12 @@ app.get('/api/db-status', async (_req, res) => {
       message: 'الاتصال بقاعدة البيانات ناجح'
     });
   } catch (error) {
-    console.error('Database status error:', getApiError(error));
-
+    console.error('Database status error details:', {
+    message: error.message,
+    code: error.code,
+    details: error.details,
+    hint: error.hint
+});
     res.status(503).json({
       ok: false,
       configured: true,
