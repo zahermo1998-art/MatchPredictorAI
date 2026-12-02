@@ -1466,6 +1466,8 @@ predictions.push({
 
       calibration: calculateCalibration(predictions),
 
+      confidenceThresholds: calculateConfidenceThresholds(predictions),
+
       interpretation: {
         calibrated: false,
         note: 'مقارنة النموذج بالتوقع المرجعي تساعد على تقييم التحسن، لكنها لا تثبت الدقة المستقبلية أو المعايرة الإحصائية'
