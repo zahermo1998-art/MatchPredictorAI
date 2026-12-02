@@ -24,6 +24,15 @@ const DAILY_REFRESH_MINUTES = 15;
 const TEAM_CACHE_HOURS = 6;
 const PROVIDER = 'football-data.org';
 
+// إعدادات نموذج التحليل
+const HISTORY_MATCHES = 10;
+const MINIMUM_HISTORY_MATCHES = 3;
+const HOME_ADVANTAGE = 1.08;
+const AWAY_FACTOR = 0.92;
+const GOALS_PRIOR = 1.35;
+const PRIOR_WEIGHT = 3;
+const MAX_GOALS = 12;
+
 // ==================================================
 // الاتصال بقاعدة البيانات
 // ==================================================
@@ -42,7 +51,7 @@ if (process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY) {
     }
   );
 } else {
-  console.warn('Supabase غير مهيأ: سيتم تشغيل الموقع دون حفظ البيانات');
+  console.warn('Supabase غير مهيأ: سيعمل الموقع دون حفظ البيانات');
 }
 
 // ==================================================
@@ -125,6 +134,10 @@ function apiConfig() {
     headers: { 'X-Auth-Token': API_KEY },
     timeout: 25000
   };
+}
+
+function roundNumber(value, digits = 2) {
+  return Number(value.toFixed(digits));
 }
 
 // ==================================================
@@ -239,7 +252,6 @@ async function saveDailyToDatabase(rawMatches, competitions) {
     };
   }
 
-  // حفظ المسابقات
   const competitionRows = competitions.map(item => ({
     provider: PROVIDER,
     external_id: String(item.id),
@@ -265,7 +277,6 @@ async function saveDailyToDatabase(rawMatches, competitions) {
     ])
   );
 
-  // جمع الفرق دون تكرار
   const teamsMap = new Map();
 
   for (const match of rawMatches) {
@@ -304,7 +315,6 @@ async function saveDailyToDatabase(rawMatches, competitions) {
     ])
   );
 
-  // تجهيز المباريات وربطها بالمسابقات والفرق
   const matchRows = rawMatches
     .filter(match =>
       match.id &&
@@ -455,9 +465,12 @@ async function refreshDaily(force = false) {
 async function getTeamStats(teamId) {
   requireApiKey();
 
-  if (!teamId) throw new Error('معرّف الفريق غير متوفر');
+  if (!teamId) {
+    throw new Error('معرّف الفريق غير متوفر');
+  }
 
-  const cached = teamStatsCache.get(teamId);
+  const cacheKey = String(teamId);
+  const cached = teamStatsCache.get(cacheKey);
 
   if (
     cached &&
@@ -494,11 +507,11 @@ async function getTeamStats(teamId) {
     .sort((a, b) =>
       new Date(b.utcDate) - new Date(a.utcDate)
     )
-    .slice(0, 10);
+    .slice(0, HISTORY_MATCHES);
 
   const data = { matches };
 
-  teamStatsCache.set(teamId, {
+  teamStatsCache.set(cacheKey, {
     time: Date.now(),
     data
   });
@@ -506,17 +519,32 @@ async function getTeamStats(teamId) {
   return data;
 }
 
+// ==================================================
+// تحليل أداء الفريق مع وزن أكبر للمباريات الحديثة
+// ==================================================
+
 function calculateTeamPerformance(matches, teamId) {
-  if (!matches?.length) return null;
+  if (!Array.isArray(matches) || !matches.length) {
+    return null;
+  }
 
   let wins = 0;
   let draws = 0;
   let losses = 0;
+
   let goalsFor = 0;
   let goalsAgainst = 0;
 
-  for (const match of matches) {
-    const isHome = match.homeTeam.id === teamId;
+  let weightedGoalsFor = 0;
+  let weightedGoalsAgainst = 0;
+  let totalWeight = 0;
+  let weightedPoints = 0;
+
+  const form = [];
+
+  matches.forEach((match, index) => {
+    const homeId = String(match.homeTeam?.id);
+    const isHome = homeId === String(teamId);
 
     const scored = isHome
       ? match.score.fullTime.home
@@ -526,18 +554,53 @@ function calculateTeamPerformance(matches, teamId) {
       ? match.score.fullTime.away
       : match.score.fullTime.home;
 
-    if (scored == null || conceded == null) continue;
+    if (scored == null || conceded == null) return;
+
+    const weight = Math.exp(-index / 5);
 
     goalsFor += scored;
     goalsAgainst += conceded;
 
-    if (scored > conceded) wins++;
-    else if (scored === conceded) draws++;
-    else losses++;
-  }
+    weightedGoalsFor += scored * weight;
+    weightedGoalsAgainst += conceded * weight;
+    totalWeight += weight;
+
+    let points = 0;
+    let result = 'D';
+
+    if (scored > conceded) {
+      wins++;
+      points = 3;
+      result = 'W';
+    } else if (scored === conceded) {
+      draws++;
+      points = 1;
+      result = 'D';
+    } else {
+      losses++;
+      result = 'L';
+    }
+
+    weightedPoints += points * weight;
+    form.push(result);
+  });
 
   const total = wins + draws + losses;
-  if (!total) return null;
+
+  if (total < MINIMUM_HISTORY_MATCHES || totalWeight <= 0) {
+    return null;
+  }
+
+  // تنعيم المعدلات لتقليل أثر العينات الصغيرة
+  const averageScored = (
+    weightedGoalsFor + GOALS_PRIOR * PRIOR_WEIGHT
+  ) / (totalWeight + PRIOR_WEIGHT);
+
+  const averageConceded = (
+    weightedGoalsAgainst + GOALS_PRIOR * PRIOR_WEIGHT
+  ) / (totalWeight + PRIOR_WEIGHT);
+
+  const averagePoints = weightedPoints / totalWeight;
 
   return {
     matches: total,
@@ -546,22 +609,33 @@ function calculateTeamPerformance(matches, teamId) {
     losses,
     goalsFor,
     goalsAgainst,
-    averageScored: Number((goalsFor / total).toFixed(2)),
-    averageConceded: Number((goalsAgainst / total).toFixed(2)),
-    points: wins * 3 + draws
+    averageScored: roundNumber(averageScored),
+    averageConceded: roundNumber(averageConceded),
+    averagePoints: roundNumber(averagePoints),
+    points: wins * 3 + draws,
+    winRate: roundNumber((wins / total) * 100, 1),
+    form: form.slice(0, 5)
   };
 }
 
 // ==================================================
-// نموذج بواسون
+// توزيع بواسون
 // ==================================================
 
 function poissonProbability(lambda, goals) {
+  if (lambda < 0 || goals < 0) return 0;
+
   let factorial = 1;
 
-  for (let i = 2; i <= goals; i++) factorial *= i;
+  for (let i = 2; i <= goals; i++) {
+    factorial *= i;
+  }
 
-  return Math.exp(-lambda) * Math.pow(lambda, goals) / factorial;
+  return (
+    Math.exp(-lambda) *
+    Math.pow(lambda, goals) /
+    factorial
+  );
 }
 
 function classifyRisk(probability) {
@@ -570,53 +644,72 @@ function classifyRisk(probability) {
   return 'مرتفعة';
 }
 
-function calculateBetMarkets(homeStats, awayStats) {
+// ==================================================
+// محرك تحليل المباراة
+// ==================================================
+
+function calculateMatchMarkets(homeStats, awayStats) {
   if (!homeStats || !awayStats) {
     throw new Error('بيانات الفرق غير كافية للتحليل');
   }
 
+  // تقدير الأهداف مع مراعاة قوة الهجوم والدفاع
   const homeLambda = Math.max(
     0.2,
-    (homeStats.averageScored + awayStats.averageConceded) / 2
+    (
+      (homeStats.averageScored + awayStats.averageConceded) / 2
+    ) * HOME_ADVANTAGE
   );
 
   const awayLambda = Math.max(
     0.2,
-    (awayStats.averageScored + homeStats.averageConceded) / 2
+    (
+      (awayStats.averageScored + homeStats.averageConceded) / 2
+    ) * AWAY_FACTOR
   );
 
   let homeWin = 0;
   let draw = 0;
   let awayWin = 0;
+
   let over05 = 0;
   let over15 = 0;
   let over25 = 0;
   let over35 = 0;
+
   let btts = 0;
   let homeScores = 0;
   let awayScores = 0;
-  let totalProbability = 0;
 
-  for (let h = 0; h <= 12; h++) {
-    for (let a = 0; a <= 12; a++) {
-      const p =
+  let totalProbability = 0;
+  const scorelines = [];
+
+  for (let h = 0; h <= MAX_GOALS; h++) {
+    for (let a = 0; a <= MAX_GOALS; a++) {
+      const probability =
         poissonProbability(homeLambda, h) *
         poissonProbability(awayLambda, a);
 
-      totalProbability += p;
+      totalProbability += probability;
 
-      if (h > a) homeWin += p;
-      else if (h === a) draw += p;
-      else awayWin += p;
+      scorelines.push({
+        home: h,
+        away: a,
+        probability
+      });
 
-      if (h + a >= 1) over05 += p;
-      if (h + a >= 2) over15 += p;
-      if (h + a >= 3) over25 += p;
-      if (h + a >= 4) over35 += p;
+      if (h > a) homeWin += probability;
+      else if (h === a) draw += probability;
+      else awayWin += probability;
 
-      if (h > 0 && a > 0) btts += p;
-      if (h > 0) homeScores += p;
-      if (a > 0) awayScores += p;
+      if (h + a >= 1) over05 += probability;
+      if (h + a >= 2) over15 += probability;
+      if (h + a >= 3) over25 += probability;
+      if (h + a >= 4) over35 += probability;
+
+      if (h > 0 && a > 0) btts += probability;
+      if (h > 0) homeScores += probability;
+      if (a > 0) awayScores += probability;
     }
   }
 
@@ -624,7 +717,7 @@ function calculateBetMarkets(homeStats, awayStats) {
     totalProbability > 0 ? value / totalProbability : 0;
 
   const pct = value =>
-    Number((normalize(value) * 100).toFixed(1));
+    roundNumber(normalize(value) * 100, 1);
 
   const markets = {
     result: {
@@ -632,11 +725,13 @@ function calculateBetMarkets(homeStats, awayStats) {
       draw: pct(draw),
       awayWin: pct(awayWin)
     },
+
     doubleChance: {
       homeOrDraw: pct(homeWin + draw),
       awayOrDraw: pct(awayWin + draw),
-      eitherTeam: pct(homeWin + awayWin)
+      homeOrAway: pct(homeWin + awayWin)
     },
+
     totals: {
       over05: pct(over05),
       under05: pct(totalProbability - over05),
@@ -647,23 +742,41 @@ function calculateBetMarkets(homeStats, awayStats) {
       over35: pct(over35),
       under35: pct(totalProbability - over35)
     },
+
     bothTeamsToScore: {
       yes: pct(btts),
       no: pct(totalProbability - btts)
     },
+
     teamToScore: {
       home: pct(homeScores),
       away: pct(awayScores)
     }
   };
 
+  // أعلى خمس نتائج دقيقة حسب الاحتمال
+  const mostLikelyScores = scorelines
+    .sort((a, b) => b.probability - a.probability)
+    .slice(0, 5)
+    .map(item => ({
+      score: `${item.home}-${item.away}`,
+      probability: roundNumber(
+        normalize(item.probability) * 100,
+        2
+      )
+    }));
+
   return {
     expectedGoals: {
-      home: Number(homeLambda.toFixed(2)),
-      away: Number(awayLambda.toFixed(2)),
-      total: Number((homeLambda + awayLambda).toFixed(2))
+      home: roundNumber(homeLambda),
+      away: roundNumber(awayLambda),
+      total: roundNumber(homeLambda + awayLambda)
     },
+
     markets,
+
+    mostLikelyScores,
+
     risk: {
       homeWin: classifyRisk(normalize(homeWin)),
       draw: classifyRisk(normalize(draw)),
@@ -672,6 +785,16 @@ function calculateBetMarkets(homeStats, awayStats) {
       under25: classifyRisk(normalize(totalProbability - over25)),
       bothTeamsScore: classifyRisk(normalize(btts))
     },
+
+    modelInfo: {
+      name: 'Poisson Statistical Model',
+      historyMatches: HISTORY_MATCHES,
+      minimumHistoryMatches: MINIMUM_HISTORY_MATCHES,
+      recencyWeighting: true,
+      homeAdvantage: HOME_ADVANTAGE,
+      calibrated: false
+    },
+
     note: 'هذه احتمالات إحصائية تقديرية وليست ضماناً لنتائج المباريات أو الأرباح'
   };
 }
@@ -707,26 +830,22 @@ app.get('/api/db-status', async (_req, res) => {
 
     if (error) throw error;
 
-    res.json({
+    return res.json({
       ok: true,
       configured: true,
       connected: true,
       message: 'الاتصال بقاعدة البيانات ناجح'
     });
   } catch (error) {
-    console.error('Database status error details:', {
-  type: typeof error,
-  value: String(error),
-  json: JSON.stringify(
-    error,
-    Object.getOwnPropertyNames(Object(error))
-  ),
-  message: error?.message,
-  code: error?.code,
-  details: error?.details,
-  hint: error?.hint,
-  stack: error?.stack
-});
+    console.error('Database status error:', getApiError(error));
+
+    return res.status(503).json({
+      ok: false,
+      configured: true,
+      connected: false,
+      message: 'تعذر الاتصال بقاعدة البيانات',
+      error: getApiError(error)
+    });
   }
 });
 
@@ -773,7 +892,9 @@ app.get('/api/competitions', async (_req, res) => {
       competitions
     });
   } catch (error) {
-    res.status(503).json({ error: getApiError(error) });
+    res.status(503).json({
+      error: getApiError(error)
+    });
   }
 });
 
@@ -786,10 +907,14 @@ app.get('/api/analyze/:matchId', async (req, res) => {
     const matchId = Number(req.params.matchId);
 
     if (!Number.isInteger(matchId) || matchId <= 0) {
-      return res.status(400).json({ error: 'رقم المباراة غير صحيح' });
+      return res.status(400).json({
+        error: 'رقم المباراة غير صحيح'
+      });
     }
 
-    if (!dailyCache.updatedAt) await refreshDaily();
+    if (!dailyCache.updatedAt) {
+      await refreshDaily();
+    }
 
     const dailyMatch = dailyCache.fixtures.find(
       match => match.fixture.id === matchId
@@ -815,44 +940,60 @@ app.get('/api/analyze/:matchId', async (req, res) => {
       getTeamStats(awayId)
     ]);
 
-    const homeStats = calculateTeamPerformance(homeData.matches, homeId);
-    const awayStats = calculateTeamPerformance(awayData.matches, awayId);
+    const homeStats = calculateTeamPerformance(
+      homeData.matches,
+      homeId
+    );
+
+    const awayStats = calculateTeamPerformance(
+      awayData.matches,
+      awayId
+    );
 
     if (!homeStats || !awayStats) {
       return res.status(422).json({
-        error: 'لا توجد مباريات سابقة كافية لتحليل الفريقين'
+        error: `لا توجد مباريات سابقة كافية. يحتاج كل فريق إلى ${MINIMUM_HISTORY_MATCHES} مباريات مكتملة على الأقل`
       });
     }
 
-    const analysis = calculateBetMarkets(homeStats, awayStats);
+    const analysis = calculateMatchMarkets(
+      homeStats,
+      awayStats
+    );
 
-    res.json({
+    return res.json({
       matchId,
+
       match: {
         home: dailyMatch.teams.home.name,
         away: dailyMatch.teams.away.name,
         league: dailyMatch.league.name,
         date: dailyMatch.fixture.date
       },
+
       home: {
         name: dailyMatch.teams.home.name,
         stats: homeStats
       },
+
       away: {
         name: dailyMatch.teams.away.name,
         stats: awayStats
       },
+
       analysis,
+
       confidence: {
         status: 'غير معايرة',
         explanation: 'لا يمكن إعطاء نسبة ثقة علمية قبل اختبار النموذج على نتائج تاريخية مستقلة'
       },
+
       note: 'الاحتمالات تقديرات إحصائية أولية وليست ضماناً لنتائج المباريات أو الأرباح'
     });
   } catch (error) {
     console.error('Analysis error:', getApiError(error));
 
-    res.status(503).json({
+    return res.status(503).json({
       error: getApiError(error)
     });
   }
