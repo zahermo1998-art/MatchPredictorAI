@@ -1968,6 +1968,452 @@ app.get('/api/backtest/out-of-sample', async (req, res) => {
       });
     }
 
+    
+// ==================================================
+// معايرة احتمالات الفوز والتعادل والخسارة
+// التعلم من التدريب فقط ثم الاختبار على فترة مستقلة
+// ==================================================
+
+app.get('/api/backtest/calibration', async (req, res) => {
+  try {
+    requireApiKey();
+
+    const competition = String(req.query.competition || 'PL')
+      .trim()
+      .toUpperCase();
+
+    const season = String(req.query.season || '2026').trim();
+
+    if (!/^[A-Z0-9]{2,5}$/.test(competition) || !/^\d{4}$/.test(season)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'رمز المسابقة أو الموسم غير صحيح'
+      });
+    }
+
+    const response = await axios.get(
+      `${API_BASE}/competitions/${competition}/matches`,
+      {
+        params: {
+          season,
+          status: 'FINISHED',
+          limit: 500
+        },
+        ...apiConfig()
+      }
+    );
+
+    const matches = (response.data.matches || [])
+      .filter(match =>
+        match.status === 'FINISHED' &&
+        match.utcDate &&
+        match.homeTeam?.id &&
+        match.awayTeam?.id &&
+        match.score?.fullTime?.home != null &&
+        match.score?.fullTime?.away != null
+      )
+      .sort((a, b) =>
+        new Date(a.utcDate) - new Date(b.utcDate)
+      );
+
+    if (matches.length < 30) {
+      return res.status(422).json({
+        ok: false,
+        error: 'عدد المباريات غير كافٍ'
+      });
+    }
+
+    const days = [];
+
+    for (const match of matches) {
+      const day = match.utcDate.slice(0, 10);
+      const last = days[days.length - 1];
+
+      if (!last || last.day !== day) {
+        days.push({ day, matches: [match] });
+      } else {
+        last.matches.push(match);
+      }
+    }
+
+    const splitIndex = Math.floor(days.length * 0.70);
+    const trainingDays = days.slice(0, splitIndex);
+    const testingDays = days.slice(splitIndex);
+
+    if (!trainingDays.length || !testingDays.length) {
+      return res.status(422).json({
+        ok: false,
+        error: 'تعذر تقسيم المباريات'
+      });
+    }
+
+    const teamHistory = new Map();
+
+    function getHistory(teamId) {
+      const key = String(teamId);
+
+      if (!teamHistory.has(key)) {
+        teamHistory.set(key, []);
+      }
+
+      return teamHistory.get(key);
+    }
+
+    function addDay(dayMatches) {
+      for (const match of dayMatches) {
+        const homeHistory = getHistory(match.homeTeam.id);
+        const awayHistory = getHistory(match.awayTeam.id);
+
+        homeHistory.unshift(match);
+        awayHistory.unshift(match);
+
+        homeHistory.length = Math.min(
+          homeHistory.length,
+          HISTORY_MATCHES
+        );
+
+        awayHistory.length = Math.min(
+          awayHistory.length,
+          HISTORY_MATCHES
+        );
+      }
+    }
+
+    function getRawProbabilities(match) {
+      const homeStats = calculateTeamPerformance(
+        getHistory(match.homeTeam.id),
+        match.homeTeam.id
+      );
+
+      const awayStats = calculateTeamPerformance(
+        getHistory(match.awayTeam.id),
+        match.awayTeam.id
+      );
+
+      if (!homeStats || !awayStats) return null;
+
+      const analysis = calculateMatchMarkets(
+        homeStats,
+        awayStats
+      );
+
+      const raw = [
+        analysis.markets.result.homeWin / 100,
+        analysis.markets.result.draw / 100,
+        analysis.markets.result.awayWin / 100
+      ];
+
+      const total = raw.reduce((sum, value) => sum + value, 0);
+
+      if (!total || raw.some(value => !Number.isFinite(value))) {
+        return null;
+      }
+
+      return raw.map(value => value / total);
+    }
+
+    function actualIndex(match) {
+      const home = match.score.fullTime.home;
+      const away = match.score.fullTime.away;
+
+      if (home > away) return 0;
+      if (home === away) return 1;
+      return 2;
+    }
+
+    // تحويل الاحتمالات باستخدام Temperature Scaling
+    function applyTemperature(probabilities, temperature) {
+      const values = probabilities.map(value =>
+        Math.pow(Math.max(value, 0.000001), 1 / temperature)
+      );
+
+      const total = values.reduce((sum, value) => sum + value, 0);
+
+      return values.map(value => value / total);
+    }
+
+    function calculateLogLoss(items, temperature) {
+      if (!items.length) return Infinity;
+
+      let total = 0;
+
+      for (const item of items) {
+        const calibrated = applyTemperature(
+          item.probabilities,
+          temperature
+        );
+
+        total -= Math.log(
+          Math.max(calibrated[item.actual], 0.000001)
+        );
+      }
+
+      return total / items.length;
+    }
+
+    function calculateBrier(items, temperature = null) {
+      if (!items.length) return null;
+
+      let total = 0;
+
+      for (const item of items) {
+        const probabilities = temperature === null
+          ? item.probabilities
+          : applyTemperature(item.probabilities, temperature);
+
+        for (let i = 0; i < 3; i++) {
+          const actual = i === item.actual ? 1 : 0;
+          total += Math.pow(probabilities[i] - actual, 2);
+        }
+      }
+
+      return roundNumber(total / items.length, 4);
+    }
+
+    function calculateAccuracy(items, temperature = null) {
+      if (!items.length) return null;
+
+      let correct = 0;
+
+      for (const item of items) {
+        const probabilities = temperature === null
+          ? item.probabilities
+          : applyTemperature(item.probabilities, temperature);
+
+        const predicted = probabilities.indexOf(
+          Math.max(...probabilities)
+        );
+
+        if (predicted === item.actual) correct++;
+      }
+
+      return roundNumber(correct / items.length * 100, 2);
+    }
+
+    // أولاً: إنشاء توقعات تدريب زمنية
+    // لا تدخل نتيجة اليوم في توقع أي مباراة من اليوم نفسه
+    const trainingPredictions = [];
+
+    for (const day of trainingDays) {
+      for (const match of day.matches) {
+        const probabilities = getRawProbabilities(match);
+
+        if (!probabilities) continue;
+
+        trainingPredictions.push({
+          probabilities,
+          actual: actualIndex(match)
+        });
+      }
+
+      addDay(day.matches);
+    }
+
+    if (trainingPredictions.length < 20) {
+      return res.status(422).json({
+        ok: false,
+        error: 'عدد توقعات التدريب غير كافٍ لتعلم المعايرة',
+        trainingPredictions: trainingPredictions.length
+      });
+    }
+
+    // البحث عن أفضل درجة حرارة بناءً على بيانات التدريب فقط
+    let bestTemperature = 1;
+    let bestTrainingLoss = Infinity;
+
+    for (let step = 50; step <= 250; step++) {
+      const temperature = step / 100;
+      const loss = calculateLogLoss(
+        trainingPredictions,
+        temperature
+      );
+
+      if (loss < bestTrainingLoss) {
+        bestTrainingLoss = loss;
+        bestTemperature = temperature;
+      }
+    }
+
+    // ثانياً: الاختبار على الفترة التي لم تدخل في التعلم
+    const testingPredictions = [];
+    let skipped = 0;
+
+    for (const day of testingDays) {
+      for (const match of day.matches) {
+        const probabilities = getRawProbabilities(match);
+
+        if (!probabilities) {
+          skipped++;
+          continue;
+        }
+
+        testingPredictions.push({
+          matchId: match.id,
+          date: match.utcDate,
+          home: match.homeTeam.name,
+          away: match.awayTeam.name,
+          actualScore:
+            `${match.score.fullTime.home}-${match.score.fullTime.away}`,
+          probabilities,
+          actual: actualIndex(match)
+        });
+      }
+
+      addDay(day.matches);
+    }
+
+    if (!testingPredictions.length) {
+      return res.status(422).json({
+        ok: false,
+        error: 'لا توجد توقعات صالحة في فترة الاختبار',
+        skipped
+      });
+    }
+
+    const calibratedItems = testingPredictions.map(item => ({
+      ...item,
+      calibratedProbabilities: applyTemperature(
+        item.probabilities,
+        bestTemperature
+      )
+    }));
+
+    const predictions = calibratedItems.map(item => {
+      const names = ['homeWin', 'draw', 'awayWin'];
+
+      const rawIndex = item.probabilities.indexOf(
+        Math.max(...item.probabilities)
+      );
+
+      const calibratedIndex = item.calibratedProbabilities.indexOf(
+        Math.max(...item.calibratedProbabilities)
+      );
+
+      return {
+        matchId: item.matchId,
+        date: item.date,
+        home: item.home,
+        away: item.away,
+        actualScore: item.actualScore,
+        actualResult: names[item.actual],
+        rawProbabilities: {
+          homeWin: roundNumber(item.probabilities[0] * 100, 2),
+          draw: roundNumber(item.probabilities[1] * 100, 2),
+          awayWin: roundNumber(item.probabilities[2] * 100, 2)
+        },
+        calibratedProbabilities: {
+          homeWin: roundNumber(item.calibratedProbabilities[0] * 100, 2),
+          draw: roundNumber(item.calibratedProbabilities[1] * 100, 2),
+          awayWin: roundNumber(item.calibratedProbabilities[2] * 100, 2)
+        },
+        rawPrediction: names[rawIndex],
+        calibratedPrediction: names[calibratedIndex],
+        rawCorrect: rawIndex === item.actual,
+        calibratedCorrect: calibratedIndex === item.actual
+      };
+    });
+
+    const rawBrier = calculateBrier(testingPredictions);
+    const calibratedBrier = calculateBrier(
+      testingPredictions,
+      bestTemperature
+    );
+
+    const rawLogLoss = calculateLogLoss(
+      testingPredictions,
+      1
+    );
+
+    const calibratedLogLoss = calculateLogLoss(
+      testingPredictions,
+      bestTemperature
+    );
+
+    return res.json({
+      ok: true,
+      type: 'probability-calibration-out-of-sample',
+      competition,
+      season,
+      generatedAt: new Date().toISOString(),
+
+      split: {
+        method: 'Chronological 70/30 holdout',
+        trainingMatches: trainingDays.reduce(
+          (sum, day) => sum + day.matches.length,
+          0
+        ),
+        trainingPredictions: trainingPredictions.length,
+        testingMatches: testingDays.reduce(
+          (sum, day) => sum + day.matches.length,
+          0
+        ),
+        testedPredictions: testingPredictions.length,
+        skippedMatches: skipped,
+        trainingStart: trainingDays[0].day,
+        trainingEnd: trainingDays[trainingDays.length - 1].day,
+        testingStart: testingDays[0].day,
+        testingEnd: testingDays[testingDays.length - 1].day
+      },
+
+      calibration: {
+        method: 'Temperature Scaling',
+        learnedFrom: 'Training predictions only',
+        temperature: bestTemperature,
+        trainingLogLoss: roundNumber(bestTrainingLoss, 4),
+        appliedToTestingData: true
+      },
+
+      comparison: {
+        raw: {
+          accuracy: calculateAccuracy(testingPredictions),
+          brierScore: rawBrier,
+          logLoss: roundNumber(rawLogLoss, 4)
+        },
+        calibrated: {
+          accuracy: calculateAccuracy(
+            testingPredictions,
+            bestTemperature
+          ),
+          brierScore: calibratedBrier,
+          logLoss: roundNumber(calibratedLogLoss, 4)
+        },
+        improvement: {
+          brierScore: roundNumber(
+            rawBrier - calibratedBrier,
+            4
+          ),
+          logLoss: roundNumber(
+            rawLogLoss - calibratedLogLoss,
+            4
+          )
+        }
+      },
+
+      interpretation: {
+        testDataUsedForTraining: false,
+        sameDayLeakagePrevented: true,
+        productionModelChanged: false,
+        note: 'المعايرة تجريبية لهذا الاختبار فقط، ولم يتم تفعيلها في التحليل المباشر.'
+      },
+
+      predictions
+    });
+
+  } catch (error) {
+    console.error(
+      'Calibration backtest error:',
+      getApiError(error)
+    );
+
+    return res.status(503).json({
+      ok: false,
+      error: getApiError(error),
+      sourceStatus: error.response?.status || null
+    });
+  }
+});
+
+
     // تقسيم زمني حسب أيام المباريات لمنع تسرب النتائج
     const matchDays = [];
 
