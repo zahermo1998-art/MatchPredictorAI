@@ -1585,9 +1585,43 @@ app.get('/api/backtest/multi-season', async (req, res) => {
           item.sample.testedMatches,
         0
       ) / totalTested;
+    const calibrationResults = seasonResults.filter(item =>
+  item.calibration &&
+  item.calibration.available === true &&
+  Number.isFinite(item.calibration.expectedCalibrationError) &&
+  Number.isFinite(item.calibration.testedPredictions) &&
+  item.calibration.testedPredictions > 0
+);
+
+const totalCalibrationPredictions = calibrationResults.reduce(
+  (sum, item) => sum + item.calibration.testedPredictions,
+  0
+);
+
+const aggregateCalibration = totalCalibrationPredictions > 0
+  ? {
+      available: true,
+      method: 'Weighted average of seasonal calibration errors',
+      testedPredictions: totalCalibrationPredictions,
+      expectedCalibrationError: roundNumber(
+        calibrationResults.reduce(
+          (sum, item) =>
+            sum +
+            item.calibration.expectedCalibrationError *
+            item.calibration.testedPredictions,
+          0
+        ) / totalCalibrationPredictions,
+        2
+      )
+    }
+  : {
+      available: false,
+      reason: 'لا توجد بيانات معايرة كافية'
+    };
 
     const aggregate = {
       testedMatches: totalTested,
+      calibration: aggregateCalibration,
 
       resultAccuracy: roundNumber(
         weightedAverage('resultAccuracy'),
