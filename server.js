@@ -1712,14 +1712,32 @@ if (availableConfidenceSeasons.length > 0) {
   }
 }
     
+
 const confidenceThresholds = [];
+const confidenceThresholdStability = [];
 
 const thresholdValues = [40, 45, 50, 55, 60, 65, 70];
+const minimumMatchesPerSeason = 30;
 
 for (const threshold of thresholdValues) {
-  const matchingResults = seasonResults
-    .flatMap(item => item.confidenceThresholds || [])
-    .filter(item => item.threshold === threshold);
+  const seasonalResults = seasonResults.map(item => {
+    const result = (item.confidenceThresholds || [])
+      .find(entry => entry.threshold === threshold);
+
+    return {
+      season: item.season,
+      matches: result?.matches || 0,
+      correct: result?.correct || 0,
+      accuracy: result?.accuracy ?? null,
+      coverage: result?.coverage ?? 0,
+      sufficientSample:
+        (result?.matches || 0) >= minimumMatchesPerSeason
+    };
+  });
+
+  const matchingResults = seasonalResults.filter(
+    item => item.matches > 0
+  );
 
   const matches = matchingResults.reduce(
     (sum, item) => sum + item.matches,
@@ -1730,6 +1748,58 @@ for (const threshold of thresholdValues) {
     (sum, item) => sum + item.correct,
     0
   );
+
+  confidenceThresholds.push({
+    threshold,
+    matches,
+    correct,
+    accuracy: matches > 0
+      ? roundNumber((correct / matches) * 100, 2)
+      : null,
+    coverage: totalTested > 0
+      ? roundNumber((matches / totalTested) * 100, 2)
+      : 0
+  });
+
+  const reliableSeasons = seasonalResults.filter(
+    item => item.sufficientSample
+  );
+
+  const seasonalAccuracies = reliableSeasons.map(
+    item => item.accuracy
+  );
+
+  const minAccuracy = seasonalAccuracies.length
+    ? Math.min(...seasonalAccuracies)
+    : null;
+
+  const maxAccuracy = seasonalAccuracies.length
+    ? Math.max(...seasonalAccuracies)
+    : null;
+
+  confidenceThresholdStability.push({
+    threshold,
+    minimumMatchesPerSeason,
+    seasonsWithData: matchingResults.length,
+    reliableSeasons: reliableSeasons.length,
+    averageAccuracy: reliableSeasons.length
+      ? roundNumber(
+          reliableSeasons.reduce(
+            (sum, item) => sum + item.accuracy,
+            0
+          ) / reliableSeasons.length,
+          2
+        )
+      : null,
+    minAccuracy,
+    maxAccuracy,
+    accuracySpread: reliableSeasons.length >= 2
+      ? roundNumber(maxAccuracy - minAccuracy, 2)
+      : null,
+    seasonalResults
+  });
+}
+
 
   confidenceThresholds.push({
     threshold,
@@ -1809,6 +1879,7 @@ for (const threshold of thresholdValues) {
 
       aggregate,
       confidenceThresholds,
+      confidenceThresholdStability,
       seasons: seasonResults,
       failedSeasons,
 
