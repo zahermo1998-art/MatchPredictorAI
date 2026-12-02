@@ -141,6 +141,124 @@ function roundNumber(value, digits = 2) {
   return Number(value.toFixed(digits));
 }
 
+function calculateCalibration(predictions) {
+  const bins = [
+    { min: 0.5, max: 0.6, label: '50-60%' },
+    { min: 0.6, max: 0.7, label: '60-70%' },
+    { min: 0.7, max: 0.8, label: '70-80%' },
+    { min: 0.8, max: 0.9, label: '80-90%' },
+    { min: 0.9, max: 1.001, label: '90-100%' }
+  ];
+
+  const valid = predictions.filter(item =>
+    Number.isFinite(item.predictedConfidence) &&
+    typeof item.confidenceCorrect === 'boolean'
+  );
+
+  if (!valid.length) {
+    return {
+      available: false,
+      reason: 'لا توجد بيانات كافية لحساب المعايرة'
+    };
+  }
+
+  let weightedCalibrationError = 0;
+
+  const confidenceBins = bins.map(bin => {
+    const items = valid.filter(item =>
+      item.predictedConfidence >= bin.min &&
+      item.predictedConfidence < bin.max
+    );
+
+    const count = items.length;
+
+    if (!count) {
+      return {
+        range: bin.label,
+        matches: 0,
+        averageConfidence: null,
+        actualAccuracy: null,
+        calibrationError: null
+      };
+    }
+
+    const averageConfidence = items.reduce(
+      (sum, item) => sum + item.predictedConfidence,
+      0
+    ) / count;
+
+    const actualAccuracy = items.filter(
+      item => item.confidenceCorrect
+    ).length / count;
+
+    const error = Math.abs(
+      averageConfidence - actualAccuracy
+    );
+
+    weightedCalibrationError += (count / valid.length) * error;
+
+    return {
+      range: bin.label,
+      matches: count,
+      averageConfidence: roundNumber(
+        averageConfidence * 100,
+        2
+      ),
+      actualAccuracy: roundNumber(
+        actualAccuracy * 100,
+        2
+      ),
+      calibrationError: roundNumber(
+        error * 100,
+        2
+      )
+    };
+  });
+
+  const correct = valid.filter(
+    item => item.confidenceCorrect
+  );
+
+  const incorrect = valid.filter(
+    item => !item.confidenceCorrect
+  );
+
+  const averageConfidence = items =>
+    items.length
+      ? roundNumber(
+          items.reduce(
+            (sum, item) => sum + item.predictedConfidence,
+            0
+          ) / items.length * 100,
+          2
+        )
+      : null;
+
+  return {
+    available: true,
+    testedPredictions: valid.length,
+
+    averageConfidence: averageConfidence(valid),
+
+    correctPredictions: {
+      count: correct.length,
+      averageConfidence: averageConfidence(correct)
+    },
+
+    incorrectPredictions: {
+      count: incorrect.length,
+      averageConfidence: averageConfidence(incorrect)
+    },
+
+    expectedCalibrationError: roundNumber(
+      weightedCalibrationError * 100,
+      2
+    ),
+
+    confidenceBins
+  };
+}
+
 // ==================================================
 // جلب المسابقات
 // ==================================================
@@ -1276,6 +1394,8 @@ predictions.push({
           baselineAccuracy,
           2
         ),
+
+        calibration: calculateCalibration(predictions),
 
         accuracyDifferencePercentagePoints: roundNumber(
           resultAccuracy - baselineAccuracy,
