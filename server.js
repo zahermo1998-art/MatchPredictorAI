@@ -1906,6 +1906,400 @@ for (const threshold of thresholdValues) {
   }
 });
 
+// ==================================================
+// اختبار خارج العينة - Out of Sample Backtest
+// ==================================================
+
+app.get('/api/backtest/out-of-sample', async (req, res) => {
+  try {
+    requireApiKey();
+
+    const competition = String(req.query.competition || 'PL')
+      .trim()
+      .toUpperCase();
+
+    const season = String(req.query.season || '2026').trim();
+
+    const trainRatio = 0.70;
+
+    if (!/^[A-Z0-9]{2,5}$/.test(competition)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'رمز المسابقة غير صحيح'
+      });
+    }
+
+    if (!/^\d{4}$/.test(season)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'السنة غير صحيحة'
+      });
+    }
+
+    const response = await axios.get(
+      `${API_BASE}/competitions/${competition}/matches`,
+      {
+        params: {
+          season,
+          status: 'FINISHED',
+          limit: 500
+        },
+        ...apiConfig()
+      }
+    );
+
+    const matches = (response.data.matches || [])
+      .filter(match =>
+        match.status === 'FINISHED' &&
+        match.utcDate &&
+        match.homeTeam?.id &&
+        match.awayTeam?.id &&
+        match.score?.fullTime?.home != null &&
+        match.score?.fullTime?.away != null
+      )
+      .sort((a, b) =>
+        new Date(a.utcDate) - new Date(b.utcDate)
+      );
+
+    if (matches.length < 30) {
+      return res.status(422).json({
+        ok: false,
+        error: 'عدد المباريات غير كافٍ للاختبار'
+      });
+    }
+
+    // تقسيم زمني حسب أيام المباريات لمنع تسرب النتائج
+    const matchDays = [];
+
+    for (const match of matches) {
+      const day = match.utcDate.slice(0, 10);
+      const lastDay = matchDays[matchDays.length - 1];
+
+      if (!lastDay || lastDay.day !== day) {
+        matchDays.push({
+          day,
+          matches: [match]
+        });
+      } else {
+        lastDay.matches.push(match);
+      }
+    }
+
+    const splitIndex = Math.floor(
+      matchDays.length * trainRatio
+    );
+
+    if (
+      splitIndex < 3 ||
+      matchDays.length - splitIndex < 2
+    ) {
+      return res.status(422).json({
+        ok: false,
+        error: 'لا توجد أيام مباريات كافية للتقسيم الزمني'
+      });
+    }
+
+    const trainingDays = matchDays.slice(0, splitIndex);
+    const testingDays = matchDays.slice(splitIndex);
+
+    const teamHistory = new Map();
+    const leagueHistory = [];
+
+    function getHistory(teamId) {
+      const key = String(teamId);
+
+      if (!teamHistory.has(key)) {
+        teamHistory.set(key, []);
+      }
+
+      return teamHistory.get(key);
+    }
+
+    function addDayToHistory(dayMatches) {
+      for (const match of dayMatches) {
+        const homeHistory = getHistory(match.homeTeam.id);
+        const awayHistory = getHistory(match.awayTeam.id);
+
+        homeHistory.unshift(match);
+        awayHistory.unshift(match);
+
+        homeHistory.length = Math.min(
+          homeHistory.length,
+          HISTORY_MATCHES
+        );
+
+        awayHistory.length = Math.min(
+          awayHistory.length,
+          HISTORY_MATCHES
+        );
+
+        leagueHistory.push(match);
+      }
+    }
+
+    function getBaseline() {
+      const counts = {
+        homeWin: 1,
+        draw: 1,
+        awayWin: 1
+      };
+
+      for (const match of leagueHistory) {
+        const home = match.score.fullTime.home;
+        const away = match.score.fullTime.away;
+
+        if (home > away) counts.homeWin++;
+        else if (home === away) counts.draw++;
+        else counts.awayWin++;
+      }
+
+      const total =
+        counts.homeWin +
+        counts.draw +
+        counts.awayWin;
+
+      return {
+        homeWin: counts.homeWin / total,
+        draw: counts.draw / total,
+        awayWin: counts.awayWin / total
+      };
+    }
+
+    // إدخال بيانات التدريب فقط قبل بدء الاختبار
+    for (const day of trainingDays) {
+      addDayToHistory(day.matches);
+    }
+
+    let tested = 0;
+    let skipped = 0;
+    let correct = 0;
+    let baselineCorrect = 0;
+    let over25Correct = 0;
+    let bttsCorrect = 0;
+    let brierTotal = 0;
+    let baselineBrierTotal = 0;
+    let goalsError = 0;
+
+    const predictions = [];
+
+    for (const day of testingDays) {
+      // المرجع يستخدم النتائج السابقة فقط
+      const baseline = getBaseline();
+
+      // التوقع لجميع مباريات اليوم قبل إضافة نتائج اليوم
+      for (const match of day.matches) {
+        const homeId = match.homeTeam.id;
+        const awayId = match.awayTeam.id;
+
+        const homeStats = calculateTeamPerformance(
+          getHistory(homeId),
+          homeId
+        );
+
+        const awayStats = calculateTeamPerformance(
+          getHistory(awayId),
+          awayId
+        );
+
+        if (!homeStats || !awayStats) {
+          skipped++;
+          continue;
+        }
+
+        const analysis = calculateMatchMarkets(
+          homeStats,
+          awayStats
+        );
+
+        const actualHome = match.score.fullTime.home;
+        const actualAway = match.score.fullTime.away;
+
+        const actualResult = actualHome > actualAway
+          ? 'homeWin'
+          : actualHome === actualAway
+            ? 'draw'
+            : 'awayWin';
+
+        const probabilities = {
+          homeWin: analysis.markets.result.homeWin / 100,
+          draw: analysis.markets.result.draw / 100,
+          awayWin: analysis.markets.result.awayWin / 100
+        };
+
+        const predictedResult = Object.entries(probabilities)
+          .sort((a, b) => b[1] - a[1])[0][0];
+
+        const baselineResult = Object.entries(baseline)
+          .sort((a, b) => b[1] - a[1])[0][0];
+
+        const isCorrect = predictedResult === actualResult;
+        const isBaselineCorrect = baselineResult === actualResult;
+
+        if (isCorrect) correct++;
+        if (isBaselineCorrect) baselineCorrect++;
+
+        for (const outcome of [
+          'homeWin',
+          'draw',
+          'awayWin'
+        ]) {
+          const actual = outcome === actualResult ? 1 : 0;
+
+          brierTotal += Math.pow(
+            probabilities[outcome] - actual,
+            2
+          );
+
+          baselineBrierTotal += Math.pow(
+            baseline[outcome] - actual,
+            2
+          );
+        }
+
+        const actualOver25 = actualHome + actualAway > 2;
+        const predictedOver25 =
+          analysis.markets.totals.over25 >= 50;
+
+        if (actualOver25 === predictedOver25) {
+          over25Correct++;
+        }
+
+        const actualBTTS = actualHome > 0 && actualAway > 0;
+        const predictedBTTS =
+          analysis.markets.bothTeamsToScore.yes >= 50;
+
+        if (actualBTTS === predictedBTTS) {
+          bttsCorrect++;
+        }
+
+        goalsError +=
+          Math.abs(analysis.expectedGoals.home - actualHome) +
+          Math.abs(analysis.expectedGoals.away - actualAway);
+
+        tested++;
+
+        predictions.push({
+          matchId: match.id,
+          date: match.utcDate,
+          home: match.homeTeam.name,
+          away: match.awayTeam.name,
+          actualScore: `${actualHome}-${actualAway}`,
+          predictedResult,
+          actualResult,
+          correct: isCorrect,
+          baselineCorrect: isBaselineCorrect,
+          predictedConfidence: roundNumber(
+            probabilities[predictedResult],
+            4
+          ),
+          confidenceCorrect: isCorrect
+        });
+      }
+
+      // لا نضيف نتائج اليوم إلا بعد إنهاء توقعاته
+      addDayToHistory(day.matches);
+    }
+
+    if (!tested) {
+      return res.status(422).json({
+        ok: false,
+        error: 'لم تتوفر مباريات كافية للاختبار',
+        skipped
+      });
+    }
+
+    const accuracy = correct / tested * 100;
+    const baselineAccuracy = baselineCorrect / tested * 100;
+
+    return res.json({
+      ok: true,
+      type: 'out-of-sample-backtest',
+      competition,
+      season,
+      generatedAt: new Date().toISOString(),
+
+      split: {
+        method: 'Chronological holdout',
+        trainingPercentage: 70,
+        testingPercentage: 30,
+        trainingMatches: trainingDays.reduce(
+          (sum, day) => sum + day.matches.length,
+          0
+        ),
+        testingMatches: testingDays.reduce(
+          (sum, day) => sum + day.matches.length,
+          0
+        ),
+        trainingStart: trainingDays[0].day,
+        trainingEnd: trainingDays[trainingDays.length - 1].day,
+        testingStart: testingDays[0].day,
+        testingEnd: testingDays[testingDays.length - 1].day
+      },
+
+      sample: {
+        testedMatches: tested,
+        skippedMatches: skipped
+      },
+
+      metrics: {
+        resultAccuracy: roundNumber(accuracy, 2),
+        baselineAccuracy: roundNumber(baselineAccuracy, 2),
+        accuracyDifference: roundNumber(
+          accuracy - baselineAccuracy,
+          2
+        ),
+        over25Accuracy: roundNumber(
+          over25Correct / tested * 100,
+          2
+        ),
+        bttsAccuracy: roundNumber(
+          bttsCorrect / tested * 100,
+          2
+        ),
+        brierScore: roundNumber(
+          brierTotal / tested,
+          4
+        ),
+        baselineBrierScore: roundNumber(
+          baselineBrierTotal / tested,
+          4
+        ),
+        meanAbsoluteErrorGoals: roundNumber(
+          goalsError / (tested * 2),
+          3
+        )
+      },
+
+      calibration: calculateCalibration(predictions),
+
+      confidenceThresholds:
+        calculateConfidenceThresholds(predictions),
+
+      interpretation: {
+        independentTestPeriod: true,
+        sameDayLeakagePrevented: true,
+        calibrated: false,
+        note: 'اختبار زمني منفصل؛ لا يستخدم مباريات فترة الاختبار في تدريب توقعات اليوم نفسه.'
+      },
+
+      predictions
+    });
+
+  } catch (error) {
+    console.error(
+      'Out-of-sample backtest error:',
+      getApiError(error)
+    );
+
+    return res.status(503).json({
+      ok: false,
+      error: getApiError(error),
+      sourceStatus: error.response?.status || null
+    });
+  }
+});
+
+
 // تحليل مباراة
 // ==================================================
 
