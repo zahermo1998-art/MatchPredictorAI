@@ -1533,12 +1533,13 @@ app.get('/api/backtest/multi-season', async (req, res) => {
           continue;
         }
 
-        seasonResults.push({
-          season,
-          sample: data.sample,
-          metrics: data.metrics,
-          cached: Boolean(data.cached)
-        });
+      seasonResults.push({
+  season,
+  sample: data.sample,
+  metrics: data.metrics,
+  calibration: data.calibration || null,
+  cached: Boolean(data.cached)
+});
 
       } catch (error) {
         failedSeasons.push({
