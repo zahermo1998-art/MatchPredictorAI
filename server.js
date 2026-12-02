@@ -2847,6 +2847,7 @@ app.get('/api/backtest/calibration', async (req, res) => {
 // تحليل مباراة
 // ==================================================
 
+
 app.get('/api/analyze/:matchId', async (req, res) => {
   try {
     const matchId = Number(req.params.matchId);
@@ -2906,6 +2907,72 @@ app.get('/api/analyze/:matchId', async (req, res) => {
       awayStats
     );
 
+    // المعايرة متوقفة افتراضياً
+    // لا تعمل إلا عند تحديد متغير البيئة في Render
+    const configuredTemperature = Number(
+      process.env.PRODUCTION_CALIBRATION_TEMPERATURE || 1
+    );
+
+    const temperature =
+      Number.isFinite(configuredTemperature) &&
+      configuredTemperature >= 0.5 &&
+      configuredTemperature <= 2.5
+        ? configuredTemperature
+        : 1;
+
+    const calibrationEnabled = temperature !== 1;
+
+    if (
+      calibrationEnabled &&
+      analysis.markets &&
+      analysis.markets.result
+    ) {
+      const keys = [
+        'homeWin',
+        'draw',
+        'awayWin'
+      ];
+
+      const rawProbabilities = keys.map(key =>
+        Number(analysis.markets.result[key]) / 100
+      );
+
+      const total = rawProbabilities.reduce(
+        (sum, value) => sum + value,
+        0
+      );
+
+      if (
+        total > 0 &&
+        rawProbabilities.every(value =>
+          Number.isFinite(value) && value >= 0
+        )
+      ) {
+        const normalized = rawProbabilities.map(
+          value => value / total
+        );
+
+        const calibrated = normalized.map(value =>
+          Math.pow(
+            Math.max(value, 0.000001),
+            1 / temperature
+          )
+        );
+
+        const calibratedTotal = calibrated.reduce(
+          (sum, value) => sum + value,
+          0
+        );
+
+        keys.forEach((key, index) => {
+          analysis.markets.result[key] = roundNumber(
+            calibrated[index] / calibratedTotal * 100,
+            2
+          );
+        });
+      }
+    }
+
     return res.json({
       matchId,
 
@@ -2928,13 +2995,25 @@ app.get('/api/analyze/:matchId', async (req, res) => {
 
       analysis,
 
-      confidence: {
-        status: 'غير معايرة',
-        explanation: 'لا يمكن إعطاء نسبة ثقة علمية قبل اختبار النموذج على نتائج تاريخية مستقلة'
+      calibration: {
+        enabled: calibrationEnabled,
+        method: 'Temperature Scaling',
+        temperature: roundNumber(temperature, 2)
       },
 
-      note: 'الاحتمالات تقديرات إحصائية أولية وليست ضماناً لنتائج المباريات أو الأرباح'
+      confidence: {
+        status: calibrationEnabled
+          ? 'احتمالات معايرة'
+          : 'غير معايرة',
+
+        explanation: calibrationEnabled
+          ? 'تم تطبيق معايرة الاحتمالات على نتائج الفوز والتعادل والخسارة.'
+          : 'المعايرة غير مفعلة حالياً، ويعمل النموذج بالاحتمالات الأصلية.'
+      },
+
+      note: 'الاحتمالات تقديرات إحصائية وليست ضماناً لنتائج المباريات أو الأرباح'
     });
+
   } catch (error) {
     console.error('Analysis error:', getApiError(error));
 
@@ -2943,6 +3022,7 @@ app.get('/api/analyze/:matchId', async (req, res) => {
     });
   }
 });
+
 
 // ==================================================
 // تحديث يدوي
@@ -3589,6 +3669,517 @@ app.get('/api/backtest/cross-season-calibration', async (req, res) => {
   }
 });
 
+
+ // ==================================================
+ // الاختبار النهائي الزمني للمعايرة
+ // Walk-Forward Calibration Validation
+ // ==================================================
+
+app.get('/api/backtest/walk-forward-calibration', async (req, res) => {
+  try {
+    requireApiKey();
+
+    const competition = String(req.query.competition || 'PL')
+      .trim()
+      .toUpperCase();
+
+    const seasons = String(
+      req.query.seasons || '2023,2024,2025,2026'
+    )
+      .split(',')
+      .map(item => item.trim())
+      .sort((a, b) => Number(a) - Number(b));
+
+    if (!/^[A-Z0-9]{2,5}$/.test(competition)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'رمز المسابقة غير صحيح'
+      });
+    }
+
+    if (
+      seasons.length < 3 ||
+      seasons.some(item => !/^\d{4}$/.test(item)) ||
+      new Set(seasons).size !== seasons.length
+    ) {
+      return res.status(400).json({
+        ok: false,
+        error: 'يجب إدخال ثلاثة مواسم مختلفة على الأقل'
+      });
+    }
+
+    const seasonData = [];
+    const errors = [];
+
+    // جلب نتائج المعايرة التاريخية
+    for (const season of seasons) {
+      try {
+        const response = await axios.get(
+          `http://127.0.0.1:${PORT}/api/backtest/calibration`,
+          {
+            params: {
+              competition,
+              season
+            },
+            timeout: 120000
+          }
+        );
+
+        const data = response.data;
+
+        if (
+          !data.ok ||
+          !Array.isArray(data.predictions) ||
+          !data.predictions.length ||
+          !data.split ||
+          !data.calibration
+        ) {
+          throw new Error('بيانات الموسم غير مكتملة');
+        }
+
+        seasonData.push({
+          season,
+          trainingPredictions:
+            data.split.trainingPredictions,
+
+          ownTemperature:
+            data.calibration.temperature,
+
+          predictions: data.predictions
+        });
+
+      } catch (error) {
+        errors.push({
+          season,
+          error: getApiError(error)
+        });
+      }
+    }
+
+    if (seasonData.length < 3) {
+      return res.status(422).json({
+        ok: false,
+        error: 'عدد المواسم الناجحة غير كافٍ للاختبار الزمني',
+        errors
+      });
+    }
+
+    const resultNames = [
+      'homeWin',
+      'draw',
+      'awayWin'
+    ];
+
+    function getProbabilities(item) {
+      const values = [
+        Number(item.rawProbabilities?.homeWin),
+        Number(item.rawProbabilities?.draw),
+        Number(item.rawProbabilities?.awayWin)
+      ].map(value => value / 100);
+
+      if (
+        values.some(value =>
+          !Number.isFinite(value) || value < 0
+        )
+      ) {
+        return null;
+      }
+
+      const total = values.reduce(
+        (sum, value) => sum + value,
+        0
+      );
+
+      if (total <= 0) return null;
+
+      return values.map(value => value / total);
+    }
+
+    function getActual(item) {
+      return resultNames.indexOf(item.actualResult);
+    }
+
+    function applyTemperature(probabilities, temperature) {
+      const values = probabilities.map(value =>
+        Math.pow(
+          Math.max(value, 0.000001),
+          1 / temperature
+        )
+      );
+
+      const total = values.reduce(
+        (sum, value) => sum + value,
+        0
+      );
+
+      return values.map(value => value / total);
+    }
+
+    function calculateMetrics(items, temperature = 1) {
+      if (!items.length) return null;
+
+      let correct = 0;
+      let brierTotal = 0;
+      let logLossTotal = 0;
+
+      for (const item of items) {
+        const probabilities = applyTemperature(
+          item.probabilities,
+          temperature
+        );
+
+        const predicted = probabilities.indexOf(
+          Math.max(...probabilities)
+        );
+
+        if (predicted === item.actual) {
+          correct++;
+        }
+
+        for (let i = 0; i < 3; i++) {
+          const actual = i === item.actual ? 1 : 0;
+
+          brierTotal += Math.pow(
+            probabilities[i] - actual,
+            2
+          );
+        }
+
+        logLossTotal -= Math.log(
+          Math.max(
+            probabilities[item.actual],
+            0.000001
+          )
+        );
+      }
+
+      return {
+        accuracy: roundNumber(
+          correct / items.length * 100,
+          2
+        ),
+
+        brierScore: roundNumber(
+          brierTotal / items.length,
+          4
+        ),
+
+        logLoss: roundNumber(
+          logLossTotal / items.length,
+          4
+        )
+      };
+    }
+
+    // تجهيز بيانات المواسم
+    for (const season of seasonData) {
+      season.items = season.predictions
+        .map(item => {
+          const probabilities = getProbabilities(item);
+          const actual = getActual(item);
+
+          if (!probabilities || actual < 0) {
+            return null;
+          }
+
+          return {
+            probabilities,
+            actual
+          };
+        })
+        .filter(Boolean);
+    }
+
+    const results = [];
+
+    // الاختبار الزمني:
+    // كل موسم يستفيد من المواسم السابقة فقط
+    for (let i = 1; i < seasonData.length; i++) {
+      const target = seasonData[i];
+
+      const previousSeasons = seasonData.filter(
+        item =>
+          Number(item.season) < Number(target.season)
+      );
+
+      if (
+        !previousSeasons.length ||
+        !target.items.length
+      ) {
+        errors.push({
+          season: target.season,
+          error: 'بيانات التدريب أو الاختبار غير كافية'
+        });
+
+        continue;
+      }
+
+      const totalTrainingPredictions =
+        previousSeasons.reduce(
+          (sum, item) =>
+            sum + item.trainingPredictions,
+          0
+        );
+
+      if (totalTrainingPredictions <= 0) {
+        errors.push({
+          season: target.season,
+          error: 'عدد توقعات التدريب السابقة غير صالح'
+        });
+
+        continue;
+      }
+
+      const temperature =
+        previousSeasons.reduce(
+          (sum, item) =>
+            sum +
+            item.ownTemperature *
+            item.trainingPredictions,
+          0
+        ) / totalTrainingPredictions;
+
+      const raw = calculateMetrics(
+        target.items,
+        1
+      );
+
+      const calibrated = calculateMetrics(
+        target.items,
+        temperature
+      );
+
+      results.push({
+        season: target.season,
+
+        testedPredictions: target.items.length,
+
+        trainingSeasons: previousSeasons.map(item => ({
+          season: item.season,
+          temperature: item.ownTemperature,
+          trainingPredictions: item.trainingPredictions
+        })),
+
+        crossSeasonTemperature: roundNumber(
+          temperature,
+          4
+        ),
+
+        raw,
+        calibrated,
+
+        improvement: {
+          accuracy: roundNumber(
+            calibrated.accuracy - raw.accuracy,
+            2
+          ),
+
+          brierScore: roundNumber(
+            raw.brierScore - calibrated.brierScore,
+            4
+          ),
+
+          logLoss: roundNumber(
+            raw.logLoss - calibrated.logLoss,
+            4
+          )
+        }
+      });
+    }
+
+    if (!results.length) {
+      return res.status(422).json({
+        ok: false,
+        error: 'لم تنتج عملية الاختبار أي نتائج صالحة',
+        errors
+      });
+    }
+
+    // التجميع الموزون
+    const totalTestedPredictions = results.reduce(
+      (sum, item) => sum + item.testedPredictions,
+      0
+    );
+
+    function weightedAverage(selector, digits = 4) {
+      const total = results.reduce(
+        (sum, item) =>
+          sum +
+          selector(item) * item.testedPredictions,
+        0
+      );
+
+      return roundNumber(
+        total / totalTestedPredictions,
+        digits
+      );
+    }
+
+    const aggregate = {
+      testedPredictions: totalTestedPredictions,
+
+      raw: {
+        accuracy: weightedAverage(
+          item => item.raw.accuracy,
+          2
+        ),
+        brierScore: weightedAverage(
+          item => item.raw.brierScore
+        ),
+        logLoss: weightedAverage(
+          item => item.raw.logLoss
+        )
+      },
+
+      calibrated: {
+        accuracy: weightedAverage(
+          item => item.calibrated.accuracy,
+          2
+        ),
+        brierScore: weightedAverage(
+          item => item.calibrated.brierScore
+        ),
+        logLoss: weightedAverage(
+          item => item.calibrated.logLoss
+        )
+      },
+
+      improvement: {
+        accuracy: weightedAverage(
+          item => item.improvement.accuracy,
+          2
+        ),
+        brierScore: weightedAverage(
+          item => item.improvement.brierScore
+        ),
+        logLoss: weightedAverage(
+          item => item.improvement.logLoss
+        )
+      }
+    };
+
+    const seasonsImproved = results.filter(
+      item =>
+        item.improvement.brierScore > 0 &&
+        item.improvement.logLoss > 0
+    ).length;
+
+    const improvementRate = roundNumber(
+      seasonsImproved / results.length * 100,
+      2
+    );
+
+    // درجة مرشحة للإنتاج من بيانات التدريب التاريخية فقط
+    const totalTrainingWeight = seasonData.reduce(
+      (sum, item) =>
+        sum + item.trainingPredictions,
+      0
+    );
+
+    const candidateProductionTemperature =
+      seasonData.reduce(
+        (sum, item) =>
+          sum +
+          item.ownTemperature *
+          item.trainingPredictions,
+        0
+      ) / totalTrainingWeight;
+
+    // معايير الاعتماد
+    const productionEligible =
+      results.length >= 3 &&
+      totalTestedPredictions >= 200 &&
+      aggregate.improvement.brierScore > 0 &&
+      aggregate.improvement.logLoss > 0 &&
+      improvementRate >= 66.67;
+
+    return res.json({
+      ok: true,
+      type: 'walk-forward-calibration-validation',
+
+      competition,
+      requestedSeasons: seasons,
+
+      successfulSeasons: seasonData.length,
+      testedSeasons: results.length,
+      failedSeasonsCount: errors.length,
+
+      generatedAt: new Date().toISOString(),
+
+      validation: {
+        method: 'Strict Chronological Walk-Forward',
+        onlyPreviousSeasonsUsed: true,
+        futureSeasonsUsedForTraining: false,
+        sameSeasonCalibrationUsed: false,
+        testSeasonExcludedFromCalibrationTraining: true
+      },
+
+      aggregation: {
+        method: 'Weighted average by tested predictions',
+        totalTestedPredictions
+      },
+
+      aggregate,
+
+      stability: {
+        seasonsImproved,
+        seasonsTested: results.length,
+        improvementRate,
+        calibrationImprovedOverall:
+          aggregate.improvement.brierScore > 0 &&
+          aggregate.improvement.logLoss > 0
+      },
+
+      finalDecision: {
+        productionEligible,
+        productionActivated: false,
+
+        requirements: {
+          minimumTestedSeasons: 3,
+          actualTestedSeasons: results.length,
+
+          minimumTestedPredictions: 200,
+          actualTestedPredictions: totalTestedPredictions,
+
+          minimumImprovementRate: 66.67,
+          actualImprovementRate: improvementRate,
+
+          brierImproved:
+            aggregate.improvement.brierScore > 0,
+
+          logLossImproved:
+            aggregate.improvement.logLoss > 0
+        },
+
+        candidateProductionTemperature:
+          productionEligible
+            ? roundNumber(
+                candidateProductionTemperature,
+                2
+              )
+            : null,
+
+        note: productionEligible
+          ? 'اجتازت المعايرة شروط الاختبار الزمني الأولية. يمكن الانتقال إلى مراجعة التفعيل في الإنتاج.'
+          : 'لم تستوف المعايرة جميع شروط الاعتماد. يجب إبقاؤها متوقفة في الإنتاج.'
+      },
+
+      seasons: results,
+      errors
+    });
+
+  } catch (error) {
+    console.error(
+      'Walk-forward calibration error:',
+      getApiError(error)
+    );
+
+    return res.status(503).json({
+      ok: false,
+      error: getApiError(error)
+    });
+  }
+});
 
 
 // ==================================================
