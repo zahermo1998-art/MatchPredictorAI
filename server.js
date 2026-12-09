@@ -2455,6 +2455,158 @@ app.get('/api/backtest/validate-params', requireAdmin, wrap(async (req, res) => 
 }));
 
 
+// -------- مقارنة إعدادات الإنتاج بالتركيبة المرشحة --------
+app.get('/api/backtest/compare-params', requireAdmin, wrap(async (req, res) => {
+  const code = parseCompetition(req.query);
+  const seasons = [2025, 2026];
+  const include = parseInclude(req.query, code);
+
+  // إعدادات المرشح التي اجتازت الاختبار المستقل
+  const candidateParams = {
+    ...MODEL_PARAMS,
+    halfLifeDays: 240,
+    shrinkK: 2,
+    rho: -0.1,
+    eloWeight: 0.15
+  };
+
+  const currentResults = [];
+  const candidateResults = [];
+  const seasonComparisons = [];
+  const warnings = [];
+
+  for (const season of seasons) {
+    const [currentBT, candidateBT] = await Promise.all([
+      runBacktest(code, [season], include, MODEL_PARAMS),
+      runBacktest(code, [season], include, candidateParams)
+    ]);
+
+    warnings.push(...currentBT.warnings, ...candidateBT.warnings);
+
+    const currentMap = new Map(
+      currentBT.allPredictions.map(x => [String(x.id), x])
+    );
+    const candidateMap = new Map(
+      candidateBT.allPredictions.map(x => [String(x.id), x])
+    );
+
+    // نقارن المباريات نفسها فقط لضمان عدالة المقارنة
+    const sharedIds = [...currentMap.keys()].filter(id =>
+      candidateMap.has(id)
+    );
+
+    const currentItems = sharedIds.map(id => currentMap.get(id));
+    const candidateItems = sharedIds.map(id => candidateMap.get(id));
+
+    if (!sharedIds.length) {
+      throw new AppError(`لا توجد مباريات مشتركة للمقارنة في موسم ${season}`, 422);
+    }
+
+    const currentEval = evaluatePredictions(currentItems);
+    const candidateEval = evaluatePredictions(candidateItems);
+
+    currentResults.push(...currentItems);
+    candidateResults.push(...candidateItems);
+
+    seasonComparisons.push({
+      season,
+      sharedMatches: sharedIds.length,
+      current: {
+        resultAccuracy: currentEval.metrics.resultAccuracy,
+        brierScore: currentEval.metrics.brierScore,
+        logLoss: currentEval.metrics.logLoss,
+        rps: currentEval.metrics.rps
+      },
+      candidate: {
+        resultAccuracy: candidateEval.metrics.resultAccuracy,
+        brierScore: candidateEval.metrics.brierScore,
+        logLoss: candidateEval.metrics.logLoss,
+        rps: candidateEval.metrics.rps
+      },
+      improvement: {
+        accuracyPercentagePoints: roundNumber(
+          candidateEval.metrics.resultAccuracy -
+          currentEval.metrics.resultAccuracy, 2
+        ),
+        brierScore: roundNumber(
+          currentEval.metrics.brierScore -
+          candidateEval.metrics.brierScore, 4
+        ),
+        logLoss: roundNumber(
+          currentEval.metrics.logLoss -
+          candidateEval.metrics.logLoss, 4
+        ),
+        rps: roundNumber(
+          currentEval.metrics.rps -
+          candidateEval.metrics.rps, 4
+        )
+      }
+    });
+  }
+
+  const currentAggregate = evaluatePredictions(currentResults);
+  const candidateAggregate = evaluatePredictions(candidateResults);
+
+  res.json({
+    ok: true,
+    type: 'production-vs-candidate-comparison',
+    competition: code,
+    seasons,
+    generatedAt: new Date().toISOString(),
+
+    comparisonMethod: {
+      sameMatchesOnly: true,
+      sharedMatches: currentResults.length,
+      productionSettingsChanged: false,
+      note: 'مقارنة Walk-Forward على المباريات المشتركة، دون تفعيل أي تغيير إنتاجي.'
+    },
+
+    currentProductionParameters: {
+      halfLifeDays: MODEL_PARAMS.halfLifeDays,
+      shrinkK: MODEL_PARAMS.shrinkK,
+      rho: MODEL_PARAMS.rho,
+      eloWeight: MODEL_PARAMS.eloWeight
+    },
+
+    candidateParameters: {
+      halfLifeDays: candidateParams.halfLifeDays,
+      shrinkK: candidateParams.shrinkK,
+      rho: candidateParams.rho,
+      eloWeight: candidateParams.eloWeight
+    },
+
+    seasons: seasonComparisons,
+
+    aggregate: {
+      current: currentAggregate.metrics,
+      candidate: candidateAggregate.metrics,
+      improvement: {
+        accuracyPercentagePoints: roundNumber(
+          candidateAggregate.metrics.resultAccuracy -
+          currentAggregate.metrics.resultAccuracy, 2
+        ),
+        brierScore: roundNumber(
+          currentAggregate.metrics.brierScore -
+          candidateAggregate.metrics.brierScore, 4
+        ),
+        logLoss: roundNumber(
+          currentAggregate.metrics.logLoss -
+          candidateAggregate.metrics.logLoss, 4
+        ),
+        rps: roundNumber(
+          currentAggregate.metrics.rps -
+          candidateAggregate.metrics.rps, 4
+        )
+      }
+    },
+
+    warnings: [...new Map(
+      warnings.map(w => [JSON.stringify(w), w])
+    ).values()]
+  });
+}));
+
+
 // ضبط البارامترات (إدارة فقط): يعيد التدريب لكل تركيبة ثم يقيّم rho و eloWeight على التوقعات المخزنة
 app.get('/api/backtest/tune', requireAdmin, wrap(async (req, res) => {
   const code = parseCompetition(req.query);
