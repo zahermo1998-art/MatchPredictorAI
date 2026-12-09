@@ -1792,7 +1792,30 @@ async function fetchResultsByIds(ids) {
 }
 
 async function settlePredictions() {
-  if (!supabase) return { skipped: 'no-database' };
+  const report = {
+    attemptedAt: new Date().toISOString(),
+    checked: 0,
+    settled: 0,
+    finished: 0,
+    finishedWithoutScore: 0,
+    notReturned: 0,
+    postponed: 0,
+    cancelled: 0,
+    suspended: 0,
+    otherStatuses: 0,
+    voided: 0,
+    updateErrors: 0,
+    errors: []
+  };
+  const saveReport = () => {
+    housekeepingState.lastSettlementReport = { ...report, errors: [...report.errors] };
+    return housekeepingState.lastSettlementReport;
+  };
+
+  if (!supabase) {
+    saveReport();
+    return { skipped: 'no-database', settled: 0, checked: 0, diagnostics: saveReport() };
+  }
 
   const cutoff = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
   const { data: pending, error } = await supabase
@@ -1802,9 +1825,17 @@ async function settlePredictions() {
     .lt('kickoff_at', cutoff)
     .order('kickoff_at', { ascending: true })
     .limit(40);
-  if (error) throw error;
-  if (!pending?.length) return { settled: 0 };
+  if (error) {
+    report.errors.push({ stage: 'load-pending', message: error.message || 'Database query failed' });
+    saveReport();
+    throw error;
+  }
+  if (!pending?.length) {
+    saveReport();
+    return { settled: 0, checked: 0, diagnostics: saveReport() };
+  }
 
+  report.checked = pending.length;
   const results = new Map();
   for (let i = 0; i < pending.length; i += 20) {
     const chunk = pending.slice(i, i + 20).map(r => r.external_match_id);
@@ -1812,13 +1843,13 @@ async function settlePredictions() {
     part.forEach((v, k) => results.set(k, v));
   }
 
-  let settled = 0;
   for (const row of pending) {
     const raw = results.get(String(row.external_match_id));
     const ageDays = (Date.now() - Date.parse(row.kickoff_at)) / DAY_MS;
     let update = null;
 
     if (raw?.status === 'FINISHED') {
+      report.finished++;
       const score = regularScore(raw);
       if (score) {
         update = {
@@ -1827,23 +1858,43 @@ async function settlePredictions() {
           outcome: ['home', 'draw', 'away'][outcomeIndex(score.home, score.away)],
           settled_at: new Date().toISOString()
         };
+      } else {
+        report.finishedWithoutScore++;
       }
-    } else if (ageDays > 4 && (!raw || ['POSTPONED', 'CANCELLED', 'SUSPENDED'].includes(raw.status))) {
-      update = { outcome: 'void', settled_at: new Date().toISOString() };
+    } else {
+      if (!raw) report.notReturned++;
+      else if (raw.status === 'POSTPONED') report.postponed++;
+      else if (raw.status === 'CANCELLED') report.cancelled++;
+      else if (raw.status === 'SUSPENDED') report.suspended++;
+      else report.otherStatuses++;
+
+      if (ageDays > 4 && (!raw || ['POSTPONED', 'CANCELLED', 'SUSPENDED'].includes(raw.status))) {
+        update = { outcome: 'void', settled_at: new Date().toISOString() };
+      }
     }
 
     if (!update) continue;
     const { error: updateError } = await supabase.from('predictions').update(update).eq('id', row.id);
-    if (updateError) console.error('Settle update failed:', updateError.message);
-    else settled++;
+    if (updateError) {
+      report.updateErrors++;
+      report.errors.push({
+        stage: 'update-prediction',
+        externalMatchId: String(row.external_match_id),
+        message: updateError.message || 'Database update failed'
+      });
+      console.error('Settle update failed:', updateError.message);
+    } else {
+      report.settled++;
+      if (update.outcome === 'void') report.voided++;
+    }
   }
 
   trackRecordCache.map.clear();
-  return { settled, checked: pending.length };
+  const diagnostics = saveReport();
+  return { settled: report.settled, checked: report.checked, diagnostics };
 }
-
 let housekeepingTimer = null;
-const housekeepingState = { lastRecord: 0, lastSettle: 0, running: false };
+const housekeepingState = { lastRecord: 0, lastSettle: 0, running: false, lastSettlementReport: null };
 
 // تُنفّذ في الخلفية وبحد أدنى للفاصل الزمني حتى لا تستهلك حصة الـ API
 function scheduleHousekeeping() {
