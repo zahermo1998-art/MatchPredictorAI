@@ -2547,6 +2547,37 @@ app.get('/api/backtest/compare-params', requireAdmin, wrap(async (req, res) => {
   const currentAggregate = evaluatePredictions(currentResults);
   const candidateAggregate = evaluatePredictions(candidateResults);
 
+  
+  // Bootstrap مزدوج: نفس عينات المباريات للنموذجين
+  const pairedDiffs = {
+    accuracy: currentResults.map((x, i) =>
+      (candidateResults[i].p.indexOf(Math.max(...candidateResults[i].p)) === candidateResults[i].actual ? 1 : 0) -
+      (x.p.indexOf(Math.max(...x.p)) === x.actual ? 1 : 0)
+    ),
+
+    logLoss: currentResults.map((x, i) =>
+      logLoss3(x.p, x.actual) - logLoss3(candidateResults[i].p, candidateResults[i].actual)
+    ),
+
+    brierScore: currentResults.map((x, i) =>
+      brier3(x.p, x.actual) - brier3(candidateResults[i].p, candidateResults[i].actual)
+    ),
+
+    rps: currentResults.map((x, i) =>
+      rps3(x.p, x.actual) - rps3(candidateResults[i].p, candidateResults[i].actual)
+    )
+  };
+
+  const pairedBootstrap = {
+    method: 'Paired Bootstrap 1000 resamples، 95%',
+    interpretation: 'القيمة الموجبة تعني تفوق المرشح على الإنتاج الحالي',
+    accuracy: bootstrapMeanDiff(pairedDiffs.accuracy),
+    logLoss: bootstrapMeanDiff(pairedDiffs.logLoss),
+    brierScore: bootstrapMeanDiff(pairedDiffs.brierScore),
+    rps: bootstrapMeanDiff(pairedDiffs.rps)
+  };
+
+
   res.json({
     ok: true,
     type: 'production-vs-candidate-comparison',
@@ -2599,6 +2630,8 @@ app.get('/api/backtest/compare-params', requireAdmin, wrap(async (req, res) => {
         )
       }
     },
+
+    pairedBootstrap,
 
     warnings: [...new Map(
       warnings.map(w => [JSON.stringify(w), w])
