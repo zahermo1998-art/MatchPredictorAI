@@ -1795,6 +1795,7 @@ async function settlePredictions() {
   if (!supabase) return { skipped: 'no-database' };
 
   const cutoff = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
+
   const { data: pending, error } = await supabase
     .from('predictions')
     .select('id,external_match_id,kickoff_at')
@@ -1802,10 +1803,32 @@ async function settlePredictions() {
     .lt('kickoff_at', cutoff)
     .order('kickoff_at', { ascending: true })
     .limit(40);
+
   if (error) throw error;
-  if (!pending?.length) return { settled: 0 };
+
+  const diagnostics = {
+    finished: 0,
+    finishedWithoutScore: 0,
+    notReturned: 0,
+    postponed: 0,
+    cancelled: 0,
+    suspended: 0,
+    otherStatuses: 0,
+    voided: 0,
+    updateErrors: 0
+  };
+
+  if (!pending?.length) {
+    return {
+      settled: 0,
+      checked: 0,
+      reason: 'no-eligible-pending-predictions',
+      diagnostics
+    };
+  }
 
   const results = new Map();
+
   for (let i = 0; i < pending.length; i += 20) {
     const chunk = pending.slice(i, i + 20).map(r => r.external_match_id);
     const part = await fetchResultsByIds(chunk);
@@ -1813,111 +1836,78 @@ async function settlePredictions() {
   }
 
   let settled = 0;
+
   for (const row of pending) {
     const raw = results.get(String(row.external_match_id));
     const ageDays = (Date.now() - Date.parse(row.kickoff_at)) / DAY_MS;
     let update = null;
 
-    if (raw?.status === 'FINISHED') {
+    if (!raw) {
+      diagnostics.notReturned++;
+    } else if (raw.status === 'FINISHED') {
+      diagnostics.finished++;
+
       const score = regularScore(raw);
+
       if (score) {
         update = {
           home_score: score.home,
           away_score: score.away,
-          outcome: ['home', 'draw', 'away'][outcomeIndex(score.home, score.away)],
+          outcome: ['home', 'draw', 'away'][
+            outcomeIndex(score.home, score.away)
+          ],
           settled_at: new Date().toISOString()
         };
+      } else {
+        diagnostics.finishedWithoutScore++;
       }
-    } else if (ageDays > 4 && (!raw || ['POSTPONED', 'CANCELLED', 'SUSPENDED'].includes(raw.status))) {
-      update = { outcome: 'void', settled_at: new Date().toISOString() };
+    } else if (raw.status === 'POSTPONED') {
+      diagnostics.postponed++;
+    } else if (raw.status === 'CANCELLED') {
+      diagnostics.cancelled++;
+    } else if (raw.status === 'SUSPENDED') {
+      diagnostics.suspended++;
+    } else {
+      diagnostics.otherStatuses++;
+    }
+
+    if (
+      !update &&
+      ageDays > 4 &&
+      (!raw || ['POSTPONED', 'CANCELLED', 'SUSPENDED'].includes(raw.status))
+    ) {
+      update = {
+        outcome: 'void',
+        settled_at: new Date().toISOString()
+      };
+      diagnostics.voided++;
     }
 
     if (!update) continue;
-    const { error: updateError } = await supabase.from('predictions').update(update).eq('id', row.id);
-    if (updateError) console.error('Settle update failed:', updateError.message);
-    else settled++;
+
+    const { error: updateError } = await supabase
+      .from('predictions')
+      .update(update)
+      .eq('id', row.id);
+
+    if (updateError) {
+      diagnostics.updateErrors++;
+      console.error('Settle update failed:', updateError.message);
+    } else {
+      settled++;
+    }
   }
 
-  trackRecordCache.map.clear();
-  return { settled, checked: pending.length };
-}
-
-let housekeepingTimer = null;
-const housekeepingState = { lastRecord: 0, lastSettle: 0, running: false };
-
-// تُنفّذ في الخلفية وبحد أدنى للفاصل الزمني حتى لا تستهلك حصة الـ API
-function scheduleHousekeeping() {
-  if (housekeepingTimer) return;
-  housekeepingTimer = setTimeout(async () => {
-    housekeepingTimer = null;
-    if (housekeepingState.running) return;
-    housekeepingState.running = true;
-    try {
-      const now = Date.now();
-      if (now - housekeepingState.lastRecord > 30 * 60 * 1000) {
-        housekeepingState.lastRecord = now;
-        const r = await recordPredictions();
-        if (r.recorded) console.log(`Predictions recorded: ${r.recorded}`);
-      }
-      if (now - housekeepingState.lastSettle > 60 * 60 * 1000) {
-        housekeepingState.lastSettle = now;
-        const r = await settlePredictions();
-        if (r.settled) console.log(`Predictions settled: ${r.settled}`);
-      }
-    } catch (error) {
-      console.error('Housekeeping failed:', getApiError(error));
-    } finally {
-      housekeepingState.running = false;
-    }
-  }, 3000);
-}
-
-function summarizeTrackRecord(rows) {
-  const idx = { home: 0, draw: 1, away: 2 };
-  const items = rows
-    .filter(r => r.outcome in idx)
-    .map(r => ({
-      p: [Number(r.p_home), Number(r.p_draw), Number(r.p_away)],
-      actual: idx[r.outcome],
-      row: r
-    }));
-
-  if (!items.length) return null;
-
-  const uniform = items.map(x => ({ ...x, base: [1 / 3, 1 / 3, 1 / 3] }));
-  const model = scoreSet(items, x => x.p);
-  const reference = scoreSet(uniform, x => x.base);
-
-  const byCompetition = {};
-  for (const it of items) {
-    const code = it.row.competition_code || 'UNK';
-    (byCompetition[code] ||= []).push(it);
+  if (settled > 0) {
+    trackRecordCache.map.clear();
   }
 
   return {
-    settledPredictions: items.length,
-    model,
-    reference: { name: 'توزيع متساوٍ (1/3 لكل نتيجة)', ...reference },
-    calibration: calculateCalibration(items),
-    byCompetition: Object.fromEntries(
-      Object.entries(byCompetition).map(([code, list]) => [
-        code, { matches: list.length, ...scoreSet(list, x => x.p) }
-      ])
-    ),
-    recent: items.slice(0, 30).map(it => ({
-      date: it.row.kickoff_at,
-      home: it.row.home_team,
-      away: it.row.away_team,
-      score: `${it.row.home_score}-${it.row.away_score}`,
-      probabilities: {
-        homeWin: roundNumber(it.p[0] * 100, 1),
-        draw: roundNumber(it.p[1] * 100, 1),
-        awayWin: roundNumber(it.p[2] * 100, 1)
-      },
-      predicted: OUTCOMES[argmax(it.p)],
-      actual: OUTCOMES[it.actual],
-      correct: argmax(it.p) === it.actual
-    })),
+    settled,
+    checked: pending.length,
+    diagnostics
+  };
+}
     note: items.length < 100
       ? 'العينة ما زالت صغيرة؛ لا تُعتمد الأرقام للحكم على جودة النموذج.'
       : 'كل التوقعات سُجّلت قبل المباريات ولم تُعدَّل بعدها.'
