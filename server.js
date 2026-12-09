@@ -2346,6 +2346,115 @@ app.get('/api/backtest/walk-forward-calibration', ...backtestGuard, wrap(async (
   });
 }));
 
+
+// -------- اختبار معاملات محددة على موسم مستقل --------
+app.get('/api/backtest/validate-params', requireAdmin, wrap(async (req, res) => {
+  const code = parseCompetition(req.query);
+
+  if (!req.query.season) {
+    throw new AppError('يجب تحديد الموسم المراد اختباره', 400);
+  }
+
+  const season = parseSeasons(req.query.season, {
+    min: 1,
+    max: 1,
+    fallback: ''
+  })[0];
+
+  const halfLifeDays = Number(req.query.halfLifeDays);
+  const shrinkK = Number(req.query.shrinkK);
+  const rho = Number(req.query.rho);
+  const eloWeight = Number(req.query.eloWeight);
+
+  // السماح فقط بالقيم التي يجربها مسار الضبط الحالي
+  if (![90, 150, 240].includes(halfLifeDays)) {
+    throw new AppError('halfLifeDays غير صالح', 400);
+  }
+
+  if (![2, 4, 8].includes(shrinkK)) {
+    throw new AppError('shrinkK غير صالح', 400);
+  }
+
+  if (![-0.15, -0.10, -0.05, 0, 0.05].includes(rho)) {
+    throw new AppError('rho غير صالح', 400);
+  }
+
+  if (![0, 0.15, 0.3, 0.5].includes(eloWeight)) {
+    throw new AppError('eloWeight غير صالح', 400);
+  }
+
+  const include = parseInclude(req.query, code);
+
+  // نعيد بناء التقييمات باستخدام halfLifeDays و shrinkK المحددين
+  const params = {
+    ...MODEL_PARAMS,
+    halfLifeDays,
+    shrinkK
+  };
+
+  const bt = await runBacktest(code, [season], include, params);
+
+  // نعيد حساب Dixon-Coles ودمجه مع Elo بالقيم المحددة
+  const testedPredictions = bt.allPredictions.map(x => {
+    const dcMatrix = scoreMatrix(x.lh, x.la, rho);
+    const dc = [
+      dcMatrix.home,
+      dcMatrix.draw,
+      dcMatrix.away
+    ];
+
+    const blended = dc.map((value, index) =>
+      (1 - eloWeight) * value + eloWeight * x.elo[index]
+    );
+
+    return {
+      ...x,
+      dc,
+      p: softenResult(blended)
+    };
+  });
+
+  const evaluation = evaluatePredictions(testedPredictions);
+
+  res.json({
+    ok: true,
+    type: 'independent-parameter-validation',
+    competition: code,
+    season,
+    generatedAt: new Date().toISOString(),
+
+    testedParameters: {
+      halfLifeDays,
+      shrinkK,
+      rho,
+      eloWeight
+    },
+
+    sample: {
+      testedMatches: evaluation.sample,
+      skippedMatches: bt.perSeason.reduce((sum, item) => sum + item.skipped, 0)
+    },
+
+    methodology: {
+      ...methodologyBlock({
+        ...params,
+        rho,
+        eloWeight
+      }, include),
+      validation: 'اختبار موسم مستقل باستخدام معاملات محددة مسبقاً',
+      productionSettingsChanged: false
+    },
+
+    metrics: evaluation.metrics,
+    models: evaluation.models,
+    confidenceIntervals: evaluation.confidenceIntervals,
+    drawCheck: evaluation.drawCheck,
+    calibration: evaluation.calibration,
+    warnings: bt.warnings
+  });
+}));
+
+
 // ضبط البارامترات (إدارة فقط): يعيد التدريب لكل تركيبة ثم يقيّم rho و eloWeight على التوقعات المخزنة
 app.get('/api/backtest/tune', requireAdmin, wrap(async (req, res) => {
   const code = parseCompetition(req.query);
